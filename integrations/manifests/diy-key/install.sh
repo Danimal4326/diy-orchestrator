@@ -122,8 +122,8 @@ if [ ! -x "$DIR/venv/bin/python" ]; then
     say "creating Python venv"
     python3 -m venv "$DIR/venv" || die "python3 -m venv failed; install python3-venv"
 fi
-say "installing diy-key requirements"
-"$DIR/venv/bin/python" -m pip install --disable-pip-version-check -r "$DIR/diykey/requirements.txt" \
+say "installing diy-key"
+"$DIR/venv/bin/python" -m pip install --disable-pip-version-check -e "$DIR" \
     || die "pip install failed"
 
 say "exchanging enrollment token with $ORCH"
@@ -160,29 +160,36 @@ if [ ! -f "$UNIT" ]; then
         || [ -f "$UNIT" ] || die "diy-key instance could not be created"
 fi
 
-ENV_FILE="$DIR/diykey/instances/$NAME/diykey.env"
+# The unit names its EnvironmentFile. A v2 instance keeps it under
+# /var/lib/diy-key; one created before v2 still points at the checkout.
+ENV_FILE=""
+if [ -f "$UNIT" ]; then
+    ENV_FILE="$(sed -n 's/^EnvironmentFile=-*//p' "$UNIT" | head -n 1)"
+fi
+[ -n "$ENV_FILE" ] || ENV_FILE="/var/lib/diy-key/$NAME/diykey.env"
 install -d -m 0700 "$(dirname "$ENV_FILE")"
 umask 077
 # diykey.env also carries the instance's own DIYKEY_* settings. Keep every line
-# this installer does not own, and replace only the orchestrator keys.
+# this installer does not own, and replace only the orchestrator keys. The old
+# DIY_ORCHESTRATOR_* names are removed so v2 does not warn about them.
 ENV_TMP="$ENV_FILE.tmp.$$"
 {
     if [ -f "$ENV_FILE" ]; then
         if [ -n "$CONSOLE" ]; then
-            grep -v -e '^DIY_ORCHESTRATOR_' -e '^DIYKEY_CONSOLE_HOST=' "$ENV_FILE" || true
+            grep -v -e '^DIY_ORCHESTRATOR_' -e '^DIYKEY_ORCHESTRATOR_' -e '^DIYKEY_CONSOLE_HOST=' "$ENV_FILE" || true
         else
-            grep -v '^DIY_ORCHESTRATOR_' "$ENV_FILE" || true
+            grep -v -e '^DIY_ORCHESTRATOR_' -e '^DIYKEY_ORCHESTRATOR_' "$ENV_FILE" || true
         fi
     fi
-    printf 'DIY_ORCHESTRATOR_ENDPOINT=%s\n' "$REPORT_ENDPOINT"
-    printf 'DIY_ORCHESTRATOR_KEY=%s\n' "$REPORT_KEY"
-    printf 'DIY_ORCHESTRATOR_CONTROL_KEY=%s\n' "$CONTROL_KEY"
-    printf 'DIY_ORCHESTRATOR_INTERVAL=%s\n' "$INTERVAL"
+    printf 'DIYKEY_ORCHESTRATOR_ENDPOINT=%s\n' "$REPORT_ENDPOINT"
+    printf 'DIYKEY_ORCHESTRATOR_KEY=%s\n' "$REPORT_KEY"
+    printf 'DIYKEY_ORCHESTRATOR_CONTROL_KEY=%s\n' "$CONTROL_KEY"
+    printf 'DIYKEY_ORCHESTRATOR_INTERVAL=%s\n' "$INTERVAL"
     if [ -n "$CA" ]; then
-        printf 'DIY_ORCHESTRATOR_CA=%s\n' "$CA"
+        printf 'DIYKEY_ORCHESTRATOR_CA=%s\n' "$CA"
     fi
     if [ "$PLAIN_OVERRIDE" -eq 1 ]; then
-        printf 'DIY_ORCHESTRATOR_ALLOW_HTTP=1\n'
+        printf 'DIYKEY_ORCHESTRATOR_ALLOW_HTTP=1\n'
     fi
     if [ -n "$CONSOLE" ]; then
         printf 'DIYKEY_CONSOLE_HOST=%s\n' "$CONSOLE"

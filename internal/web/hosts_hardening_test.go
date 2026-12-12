@@ -254,7 +254,19 @@ func TestInstallerScriptFixes(t *testing.T) {
 	if !strings.Contains(scripts["diy-key"], `systemctl restart "$UNIT_NAME"`) {
 		t.Error("diy-key restarts the unit by path, which systemd reads as a mount unit")
 	}
-	if !strings.Contains(scripts["diy-key"], "grep -v -e '^DIY_ORCHESTRATOR_'") {
-		t.Error("diy-key overwrites the instance's diykey.env")
+	if !strings.Contains(scripts["diy-key"], `grep -v -e '^DIY_ORCHESTRATOR_' -e '^DIYKEY_ORCHESTRATOR_'`) {
+		t.Error("diy-key does not replace both old and new orchestrator keys")
+	}
+	if !strings.Contains(scripts["diy-key"], `pip install --disable-pip-version-check -e "$DIR"`) {
+		t.Error("diy-key does not install the package from pyproject.toml")
+	}
+	if strings.Contains(scripts["diy-key"], "diykey/requirements.txt") {
+		t.Error("diy-key still names the removed requirements.txt")
+	}
+	if !strings.Contains(scripts["diy-key"], "DIYKEY_ORCHESTRATOR_ENDPOINT=") {
+		t.Error("diy-key writes the pre-v2 orchestrator env names")
+	}
+	if !strings.Contains(scripts["diy-key"], "/var/lib/diy-key/") {
+		t.Error("diy-key does not fall back to the v2 instance state folder")
 	}
 }

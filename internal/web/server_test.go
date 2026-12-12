@@ -938,10 +938,13 @@ func TestQuickInstallScript(t *testing.T) {
 		t.Fatalf("status = %d", rr.Code)
 	}
 	body := rr.Body.String()
-	for _, want := range []string{"#!/bin/sh", "--orchestrator", "/etc/diy-port/orchestrator.env", "DIY_ORCHESTRATOR_CONTROL_KEY"} {
+	for _, want := range []string{"#!/bin/sh", "--orchestrator", "/etc/diy-port/orchestrator.env", "DIYPORT_ORCHESTRATOR_CONTROL_KEY", "DIYPORT_ORCHESTRATOR_ENDPOINT="} {
 		if !strings.Contains(body, want) {
 			t.Errorf("script is missing %q", want)
 		}
+	}
+	if strings.Contains(body, "printf 'DIY_ORCHESTRATOR_") {
+		t.Error("script writes the legacy orchestrator env names")
 	}
 }
 

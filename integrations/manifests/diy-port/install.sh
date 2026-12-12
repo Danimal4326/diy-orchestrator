@@ -138,16 +138,16 @@ ENV_FILE="$ENV_DIR/orchestrator-$NAME.env"
 umask 077
 install -d -m 0700 "$ENV_DIR"
 {
-    printf 'DIY_ORCHESTRATOR_ENDPOINT=%s\n' "$REPORT_ENDPOINT"
-    printf 'DIY_ORCHESTRATOR_COMMANDS_ENDPOINT=%s\n' "$COMMANDS_ENDPOINT"
-    printf 'DIY_ORCHESTRATOR_KEY=%s\n' "$REPORT_KEY"
-    printf 'DIY_ORCHESTRATOR_CONTROL_KEY=%s\n' "$CONTROL_KEY"
-    printf 'DIY_ORCHESTRATOR_INTERVAL=%s\n' "$INTERVAL"
+    printf 'DIYPORT_ORCHESTRATOR_ENDPOINT=%s\n' "$REPORT_ENDPOINT"
+    printf 'DIYPORT_ORCHESTRATOR_COMMANDS_ENDPOINT=%s\n' "$COMMANDS_ENDPOINT"
+    printf 'DIYPORT_ORCHESTRATOR_KEY=%s\n' "$REPORT_KEY"
+    printf 'DIYPORT_ORCHESTRATOR_CONTROL_KEY=%s\n' "$CONTROL_KEY"
+    printf 'DIYPORT_ORCHESTRATOR_INTERVAL=%s\n' "$INTERVAL"
     if [ -n "$CA" ]; then
-        printf 'DIY_ORCHESTRATOR_CA=%s\n' "$CA"
+        printf 'DIYPORT_ORCHESTRATOR_CA=%s\n' "$CA"
     fi
     if [ "$PLAIN_OVERRIDE" -eq 1 ]; then
-        printf 'DIY_ORCHESTRATOR_ALLOW_HTTP=1\n'
+        printf 'DIYPORT_ORCHESTRATOR_ALLOW_HTTP=1\n'
     fi
 } > "$ENV_FILE"
 chmod 0600 "$ENV_FILE"

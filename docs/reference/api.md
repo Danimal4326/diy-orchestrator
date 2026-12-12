@@ -128,11 +128,11 @@ The command fetched from `GET /install/diy-port.sh` does the exchange, clones
 
     /etc/diy-port/orchestrator-<name>.env   0600
 
-with `DIY_ORCHESTRATOR_ENDPOINT`, `DIY_ORCHESTRATOR_COMMANDS_ENDPOINT`,
-`DIY_ORCHESTRATOR_KEY`, `DIY_ORCHESTRATOR_CONTROL_KEY`,
-`DIY_ORCHESTRATOR_INTERVAL` and optionally `DIY_ORCHESTRATOR_CA`, then adds a
-systemd drop-in that loads the file and restarts the instance. It never prints a
-key. The script is public and contains no secret.
+with `DIYPORT_ORCHESTRATOR_ENDPOINT`, `DIYPORT_ORCHESTRATOR_COMMANDS_ENDPOINT`,
+`DIYPORT_ORCHESTRATOR_KEY`, `DIYPORT_ORCHESTRATOR_CONTROL_KEY`,
+`DIYPORT_ORCHESTRATOR_INTERVAL` and optionally `DIYPORT_ORCHESTRATOR_CA`, then
+adds a systemd drop-in that loads the file and restarts the instance. It never
+prints a key. The script is public and contains no secret.
 
 The token exchange is only safe over TLS. Over plaintext the server answers
 only loopback, private, link-local and CGNAT clients unless the operator passes

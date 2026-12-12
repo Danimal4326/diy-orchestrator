@@ -21,7 +21,9 @@ independent, so a leaked report key cannot control a device and a leaked control
 key cannot forge reports. Both are 256-bit, HMAC-hashed at rest, one-time
 display, expiring, revocable and rotatable.
 
-The agent reads the control key from `DIY_ORCHESTRATOR_CONTROL_KEY`.
+The agent reads the control key from its project prefix, for example
+`DIYPORT_ORCHESTRATOR_CONTROL_KEY`. The old `DIY_ORCHESTRATOR_CONTROL_KEY` still
+works with a one-time warning.
 
 ## Capabilities
 

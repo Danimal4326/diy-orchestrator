@@ -15,6 +15,7 @@
 ## Reference
 
 - [API](reference/api.md): report and admin API contract.
+- [Architecture](reference/architecture.md): control-plane packages and integration boundary.
 - [Control plane](reference/control-plane.md): action catalog, leases, delivery and result rules.
 - [Integrations](reference/integrations.md): manifests, sidecars, dependencies and drop-in integrations.
 - [Configuration](reference/configuration.md): environment variables, precedence and state files.

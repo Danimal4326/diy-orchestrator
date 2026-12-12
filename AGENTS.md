@@ -47,7 +47,7 @@ Live smoke test, no device required:
 - `internal/websession/`: signed session cookie.
 - `internal/info/`: the `diy.info/v1` types and validation.
 - `internal/demo/`: synthetic projects for `DIY_ORCH_MOCK`.
-- `packaging/`: systemd unit, container files, example report and environment.
+- `deploy/`: systemd unit, container files, example report and environment.
 - `docs/reference/api.md`: the public contract. Keep it in step with the handlers.
 
 ## Security invariants

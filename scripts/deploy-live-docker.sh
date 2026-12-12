@@ -14,7 +14,7 @@ NAME="diy-orchestrator-live"
 [ -f "$CONFIG" ] || { echo "deploy: missing config $CONFIG" >&2; exit 2; }
 mkdir -p "$STATE"
 
-docker build -f "$ROOT/packaging/docker/Dockerfile" -t "diy-orchestrator:$TAG" "$ROOT"
+docker build -f "$ROOT/deploy/docker/Dockerfile" -t "diy-orchestrator:$TAG" "$ROOT"
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --restart unless-stopped --network host \
     --user "$(id -u):$(id -g)" \

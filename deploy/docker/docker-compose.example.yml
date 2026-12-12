@@ -4,7 +4,7 @@ services:
   diyorchestrator:
     build:
       context: ../..
-      dockerfile: packaging/docker/Dockerfile
+      dockerfile: deploy/docker/Dockerfile
     image: diyorchestrator:local
     restart: unless-stopped
     network_mode: host

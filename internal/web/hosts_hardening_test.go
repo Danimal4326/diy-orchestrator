@@ -269,4 +269,12 @@ func TestInstallerScriptFixes(t *testing.T) {
 	if !strings.Contains(scripts["diy-key"], "/var/lib/diy-key/") {
 		t.Error("diy-key does not fall back to the v2 instance state folder")
 	}
+	if !strings.Contains(scripts["diy-sdwan"], "DIYSDWAN_ORCHESTRATOR_ENDPOINT=") ||
+		!strings.Contains(scripts["diy-sdwan"], "DIYSDWAN_ORCHESTRATOR_CONTROL_KEY=") {
+		t.Error("diy-sdwan does not write the project-prefixed orchestrator keys")
+	}
+	if strings.Contains(scripts["diy-sdwan"], "DIY_ORCHESTRATOR_ENDPOINT=") ||
+		strings.Contains(scripts["diy-sdwan"], "DIY_ORCHESTRATOR_CONTROL_KEY=") {
+		t.Error("diy-sdwan still writes the legacy orchestrator keys")
+	}
 }

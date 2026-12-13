@@ -4,6 +4,7 @@ package builtin
 import (
 	"github.com/hutchx86/diy-orchestrator/integrations"
 	"github.com/hutchx86/diy-orchestrator/integrations/diyhost"
+	"github.com/hutchx86/diy-orchestrator/integrations/diyinference"
 	"github.com/hutchx86/diy-orchestrator/integrations/diykey"
 	"github.com/hutchx86/diy-orchestrator/integrations/diyphone"
 	"github.com/hutchx86/diy-orchestrator/integrations/diyport"
@@ -21,6 +22,7 @@ func Items() []integrations.Integration {
 		diyswitch.New(),
 		diysdwan.New(),
 		diyphone.New(),
+		diyinference.New(),
 	}
 }
 

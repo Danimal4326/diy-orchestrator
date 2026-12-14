@@ -379,6 +379,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /settings/security/password", s.admin(s.csrfHTML(s.requireAdmin(http.HandlerFunc(s.handleSecurityPassword)))))
 	mux.Handle("POST /settings/security/oidc", s.admin(s.csrfHTML(s.requireAdmin(http.HandlerFunc(s.handleSecurityOIDC)))))
 	mux.Handle("POST /settings/security/local", s.admin(s.csrfHTML(s.requireAdmin(http.HandlerFunc(s.handleSecurityLocalLogin)))))
+	mux.Handle("POST /settings/database/retention", s.admin(s.csrfHTML(s.requireAdmin(http.HandlerFunc(s.handleDatabaseRetention)))))
+	mux.Handle("POST /settings/database/vacuum", s.admin(s.csrfHTML(s.requireAdmin(http.HandlerFunc(s.handleDatabaseVacuum)))))
 	mux.Handle("POST /settings/integrations/refresh", s.admin(s.csrfHTML(s.requireAdmin(http.HandlerFunc(s.handleIntegrationsRefresh)))))
 	mux.Handle("POST /settings/integrations/{kind}/enable", s.admin(s.csrfHTML(s.requireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.handleIntegrationToggle(w, r, true)

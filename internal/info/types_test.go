@@ -2,6 +2,7 @@ package info
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -37,6 +38,7 @@ func valid() DeviceInfo {
 
 func TestValidateOK(t *testing.T) {
 	d := valid()
+	d.HostUUID = "machine-1"
 	if err := d.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
@@ -49,6 +51,9 @@ func TestValidateRejects(t *testing.T) {
 	}{
 		{"bad schema", func(d *DeviceInfo) { d.Schema = "diy.info/v2" }},
 		{"empty kind", func(d *DeviceInfo) { d.Kind = "" }},
+		{"host uuid whitespace", func(d *DeviceInfo) { d.HostUUID = " machine-1" }},
+		{"host uuid control", func(d *DeviceInfo) { d.HostUUID = "machine\n1" }},
+		{"host uuid long", func(d *DeviceInfo) { d.HostUUID = strings.Repeat("a", 129) }},
 		{"empty instance id", func(d *DeviceInfo) { d.Instance.ID = "" }},
 		{"bad health", func(d *DeviceInfo) { d.Instance.Health = "fine" }},
 		{"bad unit", func(d *DeviceInfo) { d.Metrics[0].Unit = "cubits" }},

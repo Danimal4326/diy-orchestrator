@@ -1,18 +1,21 @@
 package web
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hutchx86/diy-orchestrator/integrations"
 	"github.com/hutchx86/diy-orchestrator/integrations/spec"
 	"github.com/hutchx86/diy-orchestrator/internal/authn"
 	"github.com/hutchx86/diy-orchestrator/internal/buildinfo"
 	"github.com/hutchx86/diy-orchestrator/internal/integrationprefs"
+	"github.com/hutchx86/diy-orchestrator/internal/store"
 )
 
 type settingsData struct {
@@ -25,6 +28,11 @@ type settingsData struct {
 	IntegrationDir string
 	Integrations   []integrationSettingView
 	BlockedCount   int
+	RetentionHours int
+	DatabaseBytes  int64
+	DatabaseSize   string
+	SampleCount    int64
+	DatabaseError  string
 }
 
 type integrationSettingView struct {
@@ -73,6 +81,18 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Auth != nil {
 		data.Auth = s.cfg.Auth.Status()
 		data.AuthConfigured = true
+	}
+	data.RetentionHours = int((s.cfg.Store.SampleRetention() + time.Hour - 1) / time.Hour)
+	bytes, rows, err := s.cfg.Store.DatabaseStats()
+	data.DatabaseBytes = bytes
+	switch {
+	case errors.Is(err, store.ErrMaintenance):
+		data.DatabaseError = "Database maintenance is running; the sample count is unavailable."
+	case err != nil:
+		data.DatabaseError = err.Error()
+	default:
+		data.DatabaseSize = humanBytes(bytes)
+		data.SampleCount = rows
 	}
 	for _, status := range s.integrations.Status() {
 		kind := status.Metadata.Kind

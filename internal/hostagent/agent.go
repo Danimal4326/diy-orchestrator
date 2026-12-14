@@ -58,6 +58,7 @@ type Config struct {
 	ReportKey       string
 	ControlKey      string
 	Hostname        string
+	HostUUID        string
 	Version         string
 	Address         string
 	Interval        time.Duration
@@ -84,6 +85,7 @@ type Agent struct {
 	reportKey    string
 	controlKey   string
 	hostname     string
+	hostUUID     string
 	version      string
 	address      string
 	stateDir     string
@@ -263,6 +265,7 @@ func New(cfg Config) (*Agent, error) {
 		reportKey:    strings.TrimSpace(cfg.ReportKey),
 		controlKey:   strings.TrimSpace(cfg.ControlKey),
 		hostname:     strings.TrimSpace(cfg.Hostname),
+		hostUUID:     strings.TrimSpace(cfg.HostUUID),
 		version:      version,
 		address:      cfg.Address,
 		stateDir:     cfg.StateDir,
@@ -734,6 +737,7 @@ func (a *Agent) buildReport(now time.Time, stats Stats, collectErr error) info.D
 		Schema:      info.SchemaV1,
 		CollectedAt: now,
 		Kind:        "diy-host",
+		HostUUID:    a.hostUUID,
 		Instance: info.Instance{
 			ID:            a.hostname,
 			Name:          a.hostname,

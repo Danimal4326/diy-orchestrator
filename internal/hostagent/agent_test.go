@@ -130,6 +130,7 @@ func newTestAgent(t *testing.T, srv *httptest.Server, collector *Collector, logg
 		ReportKey:       reportKey,
 		ControlKey:      controlKey,
 		Hostname:        "host-a",
+		HostUUID:        "machine-1",
 		Version:         "1.2.3",
 		Address:         "192.0.2.10",
 		Interval:        10 * time.Millisecond,
@@ -195,6 +196,9 @@ func TestReportOnceShape(t *testing.T) {
 	}
 	if d.Schema != info.SchemaV1 || d.Kind != "diy-host" {
 		t.Fatalf("schema/kind = %q/%q", d.Schema, d.Kind)
+	}
+	if d.HostUUID != "machine-1" {
+		t.Fatalf("host uuid = %q", d.HostUUID)
 	}
 	if d.Instance.ID != "host-a" || d.Instance.Name != "host-a" {
 		t.Fatalf("instance = %+v", d.Instance)

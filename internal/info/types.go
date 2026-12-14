@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 )
 
@@ -36,14 +37,18 @@ var validUnits = map[string]bool{
 
 // DeviceInfo is one instance of one daemon.
 type DeviceInfo struct {
-	Schema      string            `json:"schema"`
-	CollectedAt time.Time         `json:"collected_at"`
-	Kind        string            `json:"kind"`
-	Instance    Instance          `json:"instance"`
-	Metrics     []Metric          `json:"metrics"`
-	States      []State           `json:"states"`
-	Entities    []Entity          `json:"entities"`
-	Links       map[string]string `json:"links,omitempty"`
+	Schema      string    `json:"schema"`
+	CollectedAt time.Time `json:"collected_at"`
+	Kind        string    `json:"kind"`
+	// HostUUID is a stable identifier for the machine running the agent. It
+	// lets the orchestrator store shared host metrics once when several
+	// projects run on the same host.
+	HostUUID string            `json:"host_uuid,omitempty"`
+	Instance Instance          `json:"instance"`
+	Metrics  []Metric          `json:"metrics"`
+	States   []State           `json:"states"`
+	Entities []Entity          `json:"entities"`
+	Links    map[string]string `json:"links,omitempty"`
 
 	// Capabilities lists the control actions the agent can execute. It is
 	// optional so a monitoring-only agent remains valid.
@@ -124,6 +129,11 @@ func (d *DeviceInfo) Validate() error {
 	if d.Kind == "" {
 		return fmt.Errorf("kind is empty")
 	}
+	if d.HostUUID != "" {
+		if err := ValidHostUUID(d.HostUUID); err != nil {
+			return err
+		}
+	}
 	if d.Instance.ID == "" {
 		return fmt.Errorf("instance.id is empty")
 	}
@@ -164,6 +174,25 @@ func (d *DeviceInfo) Validate() error {
 		}
 	}
 	return validateBody(d.Metrics, d.States, d.Entities)
+}
+
+// ValidHostUUID applies the same rules to agent configuration and reports.
+func ValidHostUUID(host string) error {
+	if host == "" {
+		return fmt.Errorf("host_uuid is empty")
+	}
+	if strings.TrimSpace(host) != host {
+		return fmt.Errorf("host_uuid has surrounding whitespace")
+	}
+	if len(host) > 128 {
+		return fmt.Errorf("host_uuid is longer than 128 characters")
+	}
+	for _, r := range host {
+		if r <= 0x20 || r == 0x7f {
+			return fmt.Errorf("host_uuid contains whitespace or control characters")
+		}
+	}
+	return nil
 }
 
 func validateBody(metrics []Metric, states []State, entities []Entity) error {

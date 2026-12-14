@@ -21,12 +21,48 @@ type usageView struct {
 
 func (s *Server) buildUsage(project store.ProjectView) []usageView {
 	latest := latestMetrics(project)
-	cpu := keySeries(project.History, project.HistoryTimes, "cpu.percent")
-	ram := ratioSeries(project.History, project.HistoryTimes, "mem.percent", "mem.used_bytes", "mem.total_bytes")
-	if len(ram) == 0 {
-		ram = ratioSeries(project.History, project.HistoryTimes, "mem.percent", "mem.used.bytes", "mem.total.bytes")
+	for _, key := range []string{"mem.total_bytes", "mem.total.bytes", "disk.total_bytes", "disk.total.bytes", "storage.total_bytes"} {
+		if _, ok := latest[key]; ok {
+			continue
+		}
+		for i := len(project.History) - 1; i >= 0; i-- {
+			if value, ok := project.History[i][key]; ok {
+				latest[key] = value
+				break
+			}
+		}
 	}
-	disk := diskSeries(project.History, project.HistoryTimes)
+	for key, value := range project.Baseline {
+		if _, ok := latest[key]; !ok {
+			latest[key] = value
+		}
+	}
+	cpu := keySeries(project.History, project.HistoryTimes, "cpu.percent")
+	ramTotal := project.Baseline["mem.total_bytes"]
+	if ramTotal == 0 {
+		ramTotal = latest["mem.total_bytes"]
+	}
+	ramLegacyTotal := project.Baseline["mem.total.bytes"]
+	if ramLegacyTotal == 0 {
+		ramLegacyTotal = latest["mem.total.bytes"]
+	}
+	ram := ratioSeries(project.History, project.HistoryTimes, "mem.percent", "mem.used_bytes", "mem.total_bytes", ramTotal)
+	if len(ram) == 0 {
+		ram = ratioSeries(project.History, project.HistoryTimes, "mem.percent", "mem.used.bytes", "mem.total.bytes", ramLegacyTotal)
+	}
+	diskTotal := project.Baseline["disk.total_bytes"]
+	if diskTotal == 0 {
+		diskTotal = latest["disk.total_bytes"]
+	}
+	diskLegacyTotal := project.Baseline["disk.total.bytes"]
+	if diskLegacyTotal == 0 {
+		diskLegacyTotal = latest["disk.total.bytes"]
+	}
+	storageTotal := project.Baseline["storage.total_bytes"]
+	if storageTotal == 0 {
+		storageTotal = latest["storage.total_bytes"]
+	}
+	disk := diskSeries(project.History, project.HistoryTimes, diskTotal, diskLegacyTotal, storageTotal)
 
 	return []usageView{
 		makeUsage("CPU", "cpu", cpu, func() (float64, bool) {
@@ -91,18 +127,21 @@ func keySeries(history []map[string]float64, times []time.Time, key string) []se
 	return out
 }
 
-func ratioSeries(history []map[string]float64, times []time.Time, direct, used, total string) []seriesPoint {
+func ratioSeries(history []map[string]float64, times []time.Time, direct, used, total string, fallbackTotal float64) []seriesPoint {
 	out := make([]seriesPoint, 0, len(history))
+	lastTotal, haveTotal := fallbackTotal, fallbackTotal > 0
 	for i, sample := range history {
+		if t, okT := sample[total]; okT && t > 0 {
+			lastTotal, haveTotal = t, true
+		}
 		var value float64
 		if v, ok := sample[direct]; ok {
 			value = v
 		} else if u, okU := sample[used]; okU {
-			if t, okT := sample[total]; okT && t > 0 {
-				value = u / t * 100
-			} else {
+			if !haveTotal {
 				continue
 			}
+			value = u / lastTotal * 100
 		} else {
 			continue
 		}
@@ -115,14 +154,14 @@ func ratioSeries(history []map[string]float64, times []time.Time, direct, used, 
 	return out
 }
 
-func diskSeries(history []map[string]float64, times []time.Time) []seriesPoint {
-	if out := ratioSeries(history, times, "disk.percent", "disk.used_bytes", "disk.total_bytes"); len(out) > 0 {
+func diskSeries(history []map[string]float64, times []time.Time, fallbackDisk, fallbackLegacy, fallbackStorage float64) []seriesPoint {
+	if out := ratioSeries(history, times, "disk.percent", "disk.used_bytes", "disk.total_bytes", fallbackDisk); len(out) > 0 {
 		return out
 	}
-	if out := ratioSeries(history, times, "disk.percent", "disk.used.bytes", "disk.total.bytes"); len(out) > 0 {
+	if out := ratioSeries(history, times, "disk.percent", "disk.used.bytes", "disk.total.bytes", fallbackLegacy); len(out) > 0 {
 		return out
 	}
-	return ratioSeries(history, times, "storage.percent", "storage.used_bytes", "storage.total_bytes")
+	return ratioSeries(history, times, "storage.percent", "storage.used_bytes", "storage.total_bytes", fallbackStorage)
 }
 
 func percentOf(m map[string]float64, direct, used, total string) (float64, bool) {

@@ -49,6 +49,26 @@
       </section>
 
       <section class="panel">
+        <div class="panel-head">
+          <h2>Database</h2>
+          <span class="hint">{{if .DatabaseSize}}{{.DatabaseSize}} · {{.SampleCount}} samples{{else}}size unavailable{{end}}</span>
+        </div>
+        {{if .DatabaseError}}<div class="alert bad">{{.DatabaseError}}</div>{{end}}
+        <p class="hint">Raw metric samples are pruned after the retention window. Lowering the value deletes older rows immediately; the database file only shrinks after a vacuum.</p>
+        <form method="post" action="/settings/database/retention" class="grid-form four">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <label>Retention (hours)<input name="retention_hours" type="number" min="1" max="8760" step="1" value="{{.RetentionHours}}" required></label>
+          <button class="btn primary" type="submit">Save retention</button>
+        </form>
+        <div class="alert warn"><strong>Vacuum warning.</strong> Vacuuming rewrites <code>orchestrator.db</code>, blocks report writes while it runs, and can take several minutes on slow storage. Back up the state directory first. The database needs temporary free space roughly equal to its current size.</div>
+        <form method="post" action="/settings/database/vacuum">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <label>Type <code>VACUUM</code> to confirm<input name="confirm" autocomplete="off" required></label>
+          <div class="actions"><button class="btn danger" type="submit">Vacuum database</button></div>
+        </form>
+      </section>
+
+      <section class="panel">
         <div class="panel-head"><h2>Administrator access</h2><span class="hint">local fallback</span></div>
         {{if .AuthConfigured}}
         <p class="hint">Signed in as <b>{{$.CurrentUser}}</b>. The password is stored as a salted PBKDF2-HMAC-SHA256 hash in the state directory, never as plaintext.</p>

@@ -21,6 +21,7 @@ type config struct {
 	Interval       time.Duration
 	StateDir       string
 	Hostname       string
+	HostUUID       string
 	Version        string
 	CAFile         string
 	AllowPlaintext bool
@@ -40,6 +41,7 @@ var knownHostKeys = map[string]bool{
 	"DIY_ORCHESTRATOR_INTERVAL":    true,
 	"DIY_HOST_STATE_DIR":           true,
 	"DIY_HOST_HOSTNAME":            true,
+	"DIY_HOST_UUID":                true,
 	"DIY_HOST_VERSION":             true,
 	"DIY_HOST_CA":                  true,
 	"DIY_ORCHESTRATOR_CA":          true,
@@ -83,6 +85,7 @@ func loadConfig() (config, error) {
 		ControlKey:     get("DIY_HOST_CONTROL_KEY", "DIY_ORCHESTRATOR_CONTROL_KEY"),
 		StateDir:       get("DIY_HOST_STATE_DIR"),
 		Hostname:       get("DIY_HOST_HOSTNAME"),
+		HostUUID:       get("DIY_HOST_UUID"),
 		Version:        get("DIY_HOST_VERSION"),
 		CAFile:         get("DIY_HOST_CA", "DIY_ORCHESTRATOR_CA"),
 		AllowPlaintext: envTrue(get("DIY_HOST_ALLOW_PLAINTEXT")),

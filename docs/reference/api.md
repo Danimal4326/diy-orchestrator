@@ -277,6 +277,7 @@ Agents should treat `unknown_integration` as permanent until reconfigured and
       "schema": "diy.info/v1",
       "collected_at": "2026-12-02T16:15:10Z",
       "kind": "diy-key",
+      "host_uuid": "6f0d6d9a2d7c4f1e8b3a5c9e0f2a7b6c",
       "instance": {
         "id": "hallway-key",
         "name": "hallway-key",
@@ -317,6 +318,7 @@ Agents should treat `unknown_integration` as permanent until reconfigured and
 | `schema` | string | yes | Must be `diy.info/v1` |
 | `collected_at` | RFC 3339 | no | Defaults to receive time |
 | `kind` | string | yes | `diy-key`, `diy-port`, `diy-sdwan` or another label |
+| `host_uuid` | string | no | Stable identifier reported by `diy-host`. Deployments share host metrics through their admin-assigned host, not through an arbitrary report UUID |
 | `instance.id` | string | yes | Stable id inside the project |
 | `instance.name` | string | no | Display name; falls back to the project name |
 | `instance.model` | string | no | Shown in the project view |
@@ -643,8 +645,14 @@ What the implementation does:
   and session key `0600`. Atomic writes with `fsync`.
 - **Sample history**: the last 120 report samples per project are kept in
   memory and restored from SQLite on startup, so the CPU/RAM/DISK curves
-  survive a restart. Raw rows are pruned after `DIY_ORCH_SAMPLE_RETENTION` (7 days by
-  default).
+  survive a restart. Raw rows are pruned after the runtime retention setting
+  (7 days by default); the Settings page writes that value to `settings.json`.
+  A `diy-host` project stores its host metrics once; deployments assigned to
+  that host through Settings merge the same series. The agent's `host_uuid`
+  identifies the host project but does not let a report select another host's
+  series. Totals such as `mem.total_bytes`, `storage.total_bytes`,
+  `cameras.total`, `sites.total`, `peers.total` and `ports.total` are written
+  only when the value changes.
 
 Out of scope for v1:
 

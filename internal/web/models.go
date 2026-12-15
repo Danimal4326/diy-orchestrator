@@ -25,6 +25,8 @@ var modelSettingKeys = map[string][]string{
 	"diy-key": {
 		"DIYKEY_RAM_MODEL",
 		"DIYKEY_FACE_MODELS",
+		"DIYKEY_LPR_DETECTOR_MODEL",
+		"DIYKEY_LPR_OCR_MODEL",
 		"DIYKEY_FACE_ENHANCE_MODEL",
 		"DIYKEY_REID_MODEL",
 		"DIYKEY_CLIP_MODEL",
@@ -32,12 +34,69 @@ var modelSettingKeys = map[string][]string{
 		"DIYKEY_PACKAGE_MODEL",
 		"DIYKEY_E5_MODEL",
 		"DIYKEY_RERANK_MODEL",
-		"DIYKEY_LPR_OCR_MODEL",
-		"DIYKEY_LPR_DETECTOR_MODEL",
 		"DIYKEY_VLM_MODEL",
 		"DIYKEY_STT_MODEL",
 	},
 	"diy-port": {"AIPORT_MODEL_PATH"},
+}
+
+type modelRoleSpec struct {
+	Label string
+	Group string
+}
+
+type modelGroupSpec struct {
+	ID   string
+	Name string
+	Hint string
+}
+
+var modelRoles = map[string]map[string]modelRoleSpec{
+	"diy-inference": {
+		"DIY_INFERENCE_MODEL":              {Label: "Object detector", Group: "shared"},
+		"DIY_INFERENCE_FACE_MODELS":        {Label: "Face recognition (YuNet + SFace)", Group: "shared"},
+		"DIY_INFERENCE_LPR_DETECTOR_MODEL": {Label: "Licence plate detector", Group: "shared"},
+		"DIY_INFERENCE_LPR_OCR_MODEL":      {Label: "Licence plate OCR", Group: "shared"},
+	},
+	"diy-key": {
+		"DIYKEY_RAM_MODEL":          {Label: "Object detector", Group: "fallback"},
+		"DIYKEY_FACE_MODELS":        {Label: "Face recognition (YuNet + SFace)", Group: "fallback"},
+		"DIYKEY_LPR_DETECTOR_MODEL": {Label: "Licence plate detector", Group: "fallback"},
+		"DIYKEY_LPR_OCR_MODEL":      {Label: "Licence plate OCR", Group: "fallback"},
+		"DIYKEY_FACE_ENHANCE_MODEL": {Label: "Face Enhance (GFPGAN)", Group: "key"},
+		"DIYKEY_REID_MODEL":         {Label: "Person re-ID (OSNet)", Group: "key"},
+		"DIYKEY_CLIP_MODEL":         {Label: "Find Anything (CLIP)", Group: "key"},
+		"DIYKEY_RAM_PLUS_MODEL":     {Label: "RAM++ tagger", Group: "key"},
+		"DIYKEY_PACKAGE_MODEL":      {Label: "Package detection (OWLv2)", Group: "key"},
+		"DIYKEY_E5_MODEL":           {Label: "Search text embeddings (e5)", Group: "key"},
+		"DIYKEY_RERANK_MODEL":       {Label: "Search reranker", Group: "key"},
+		"DIYKEY_VLM_MODEL":          {Label: "AI Summary (VLM)", Group: "key"},
+		"DIYKEY_STT_MODEL":          {Label: "Speech to text (Whisper)", Group: "key"},
+	},
+	"diy-port": {
+		"AIPORT_MODEL_PATH": {Label: "Object detector model", Group: "fallback"},
+	},
+}
+
+var modelGroups = map[string][]modelGroupSpec{
+	"diy-inference": {{
+		ID: "shared", Name: "Shared models",
+		Hint: "Loaded by diy-inference. Key and port clients use these in remote or shared inference mode.",
+	}},
+	"diy-key": {
+		{
+			ID: "fallback", Name: "Local fallback for shared inference",
+			Hint: "Used only in local mode or with explicit local fallback. While remote or shared inference is active, the shared models above are used.",
+		},
+		{
+			ID: "key", Name: "Key-only models",
+			Hint: "Loaded by the key itself. diy-inference does not serve these.",
+		},
+	},
+	"diy-port": {{
+		ID: "fallback", Name: "Local detector fallback",
+		Hint: "Used only when the port runs its detector locally or falls back locally. In remote or shared mode, diy-inference owns the detector.",
+	}},
 }
 
 func modelKindLabel(kind string) string {
@@ -55,11 +114,11 @@ func modelKindLabel(kind string) string {
 func modelKindNote(kind string) string {
 	switch kind {
 	case "diy-inference":
-		return "Shared object detector, face models and LPR are loaded here for key and port clients in remote or shared mode."
+		return "Shared models for key and port clients in remote or shared inference mode."
 	case "diy-key":
-		return "Shared detector, face and LPR models are loaded by diy-inference. These are the key's local or fallback models."
+		return "The key's local fallback and key-only models. This card does not change the shared model on diy-inference."
 	case "diy-port":
-		return "Shared detector, face and LPR models are loaded by diy-inference. This is the port's local detector model."
+		return "The port's local detector fallback. This card does not change the shared model on diy-inference."
 	}
 	return ""
 }
@@ -73,21 +132,30 @@ type modelsOption struct {
 type modelsFieldView struct {
 	Key     string
 	Label   string
+	Group   string
 	Kind    string
 	Value   string
 	Help    string
 	Options []modelsOption
 }
 
+type modelsSection struct {
+	Name   string
+	Hint   string
+	Fields []modelsFieldView
+}
+
 type modelsCard struct {
 	Project       store.ProjectView
 	KindLabel     string
 	Note          string
+	Target        settingsTarget
 	Snapshot      bool
 	Waiting       bool
 	LastError     string
 	LastRefreshed string
 	Fields        []modelsFieldView
+	Sections      []modelsSection
 	CanEdit       bool
 }
 
@@ -131,21 +199,21 @@ func modelFieldsFor(kind string, snap *settingsSnapshot) []modelsFieldView {
 		if !ok {
 			continue
 		}
+		role := modelRoles[kind][key]
+		label := role.Label
+		if label == "" {
+			label = f.Label
+		}
 		view := modelsFieldView{
-			Key: key, Label: f.Label, Kind: f.Kind, Value: f.Value, Help: f.Help,
+			Key: key, Label: label, Group: role.Group, Kind: f.Kind,
+			Value: f.Value, Help: f.Help,
 		}
 		choices := f.Choices
 		if f.Value == "" && !containsString(choices, "") {
 			choices = append([]string{""}, choices...)
 		}
 		for _, choice := range choices {
-			label := filepath.Base(choice)
-			if label == "." || label == "" || label == string(filepath.Separator) {
-				label = choice
-			}
-			if choice == "" {
-				label = "Default"
-			}
+			label := modelChoiceLabel(key, choice)
 			view.Options = append(view.Options, modelsOption{
 				Value: choice, Label: label, Selected: choice == f.Value,
 			})
@@ -153,6 +221,47 @@ func modelFieldsFor(kind string, snap *settingsSnapshot) []modelsFieldView {
 		out = append(out, view)
 	}
 	return out
+}
+
+func modelChoiceLabel(key, choice string) string {
+	if choice == "" {
+		return "Default"
+	}
+	base := filepath.Base(choice)
+	if base == "." || base == "" || base == string(filepath.Separator) {
+		base = choice
+	}
+	if key == "DIYKEY_FACE_MODELS" || key == "DIY_INFERENCE_FACE_MODELS" {
+		if base == "models" || base == "face" {
+			return "YuNet + SFace"
+		}
+	}
+	return base
+}
+
+func modelSections(kind string, fields []modelsFieldView) []modelsSection {
+	byGroup := make(map[string][]modelsFieldView)
+	for _, field := range fields {
+		byGroup[field.Group] = append(byGroup[field.Group], field)
+	}
+	sections := make([]modelsSection, 0, len(modelGroups[kind]))
+	for _, group := range modelGroups[kind] {
+		if len(byGroup[group.ID]) == 0 {
+			continue
+		}
+		sections = append(sections, modelsSection{
+			Name: group.Name, Hint: group.Hint, Fields: byGroup[group.ID],
+		})
+		delete(byGroup, group.ID)
+	}
+	if len(byGroup) > 0 {
+		var rest []modelsFieldView
+		for _, fields := range byGroup {
+			rest = append(rest, fields...)
+		}
+		sections = append(sections, modelsSection{Name: "Other models", Fields: rest})
+	}
+	return sections
 }
 
 func containsString(values []string, want string) bool {
@@ -195,7 +304,9 @@ func (s *Server) modelsPageData(w http.ResponseWriter, r *http.Request, notice, 
 		snap, cmd := s.latestDeviceSettings(project)
 		if snap != nil {
 			card.Snapshot = true
+			card.Target = snap.Target
 			card.Fields = modelFieldsFor(kind, snap)
+			card.Sections = modelSections(kind, card.Fields)
 			if cmd != nil && cmd.CompletedAt != nil {
 				card.LastRefreshed = cmd.CompletedAt.Format("2006-01-02 15:04:05")
 			}

@@ -10,7 +10,7 @@
       {{if .Notice}}<div class="alert ok">{{.Notice}}</div>{{end}}
       {{if .Error}}<div class="alert bad">{{.Error}}</div>{{end}}
       <div class="page-head">
-        <p class="hint">Choose the shared models loaded by diy-inference, or the local and fallback models each key or port loads itself. Changes are saved through each daemon's settings and the service restarts.</p>
+        <p class="hint">Shared models are owned by diy-inference, and key and port clients use them in remote or shared inference mode. Each key or port card controls only that daemon's own local or fallback models. Applying a card saves that daemon's setting file and restarts that daemon.</p>
         {{if .CanRefresh}}
         <form method="post" action="/models" class="inline-form">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -28,30 +28,37 @@
           {{if .LastRefreshed}}<span class="hint">Loaded {{.LastRefreshed}}</span>{{end}}
         </div>
         <p class="hint">{{.Note}}</p>
+        {{if .Target.EnvFile}}<p class="hint">Setting file <code>{{.Target.EnvFile}}</code>{{if .Target.Restart}} · Restart <code>{{.Target.Restart}}</code>{{end}}</p>{{end}}
         {{if .LastError}}<div class="alert bad">{{.LastError}}</div>{{end}}
         {{if .Waiting}}<div class="alert warn">Waiting for {{.Project.Name}} to answer. This page refreshes automatically.</div>{{end}}
         {{if .Snapshot}}
-          {{if .Fields}}
+          {{if .Sections}}
           <form method="post" action="/models" class="settings-form">
             <input type="hidden" name="csrf" value="{{$.CSRF}}">
             <input type="hidden" name="op" value="apply">
             <input type="hidden" name="project_id" value="{{.Project.ID}}">
             {{$canEdit := .CanEdit}}{{$pid := .Project.ID}}
-            <div class="settings-form-grid">
-              {{range .Fields}}
-              <div class="field">
-                <label for="model-{{$pid}}-{{.Key}}">{{.Label}}</label>
-                {{if eq .Kind "select"}}
-                <select id="model-{{$pid}}-{{.Key}}" name="model_{{.Key}}" {{if not $canEdit}}disabled{{end}}>
-                  {{range .Options}}<option value="{{.Value}}" title="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
-                </select>
-                {{else}}
-                <input id="model-{{$pid}}-{{.Key}}" type="text" name="model_{{.Key}}" value="{{.Value}}" {{if not $canEdit}}disabled{{end}} autocapitalize="off" autocomplete="off" spellcheck="false">
+            {{range .Sections}}
+            <div class="model-group">
+              <h3>{{.Name}}</h3>
+              {{if .Hint}}<p class="hint">{{.Hint}}</p>{{end}}
+              <div class="settings-form-grid">
+                {{range .Fields}}
+                <div class="field">
+                  <label for="model-{{$pid}}-{{.Key}}">{{.Label}}</label>
+                  {{if eq .Kind "select"}}
+                  <select id="model-{{$pid}}-{{.Key}}" name="model_{{.Key}}" {{if not $canEdit}}disabled{{end}}>
+                    {{range .Options}}<option value="{{.Value}}" title="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
+                  </select>
+                  {{else}}
+                  <input id="model-{{$pid}}-{{.Key}}" type="text" name="model_{{.Key}}" value="{{.Value}}" {{if not $canEdit}}disabled{{end}} autocapitalize="off" autocomplete="off" spellcheck="false">
+                  {{end}}
+                  {{if .Help}}<p class="hint">{{.Help}}</p>{{end}}
+                </div>
                 {{end}}
-                {{if .Help}}<p class="hint">{{.Help}}</p>{{end}}
               </div>
-              {{end}}
             </div>
+            {{end}}
             {{if .CanEdit}}
             <div class="settings-savebar">
               <span class="hint">Apply saves the changed models and restarts this service.</span>

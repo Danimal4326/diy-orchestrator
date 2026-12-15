@@ -49,8 +49,9 @@ func TestModelsPageShowsChoicesAndRoutesByDaemon(t *testing.T) {
 			"/models/face"),
 	))
 	installSettingsSnapshot(t, srv, key.ID, "diy-key", modelSnapshot(
-		modelField("DIYKEY_RAM_MODEL", "Object detector", "select", "/key/a.onnx",
+		modelField("DIYKEY_RAM_MODEL", "Detector", "select", "/key/a.onnx",
 			"/key/a.onnx", "/key/b.onnx"),
+		modelField("DIYKEY_FACE_ENHANCE_MODEL", "Model", "text", "/key/gfpgan.onnx"),
 	))
 	installSettingsSnapshot(t, srv, port.ID, "diy-port", modelSnapshot(
 		modelField("AIPORT_MODEL_PATH", "Model path", "select", "/port/a.onnx",
@@ -66,7 +67,8 @@ func TestModelsPageShowsChoicesAndRoutesByDaemon(t *testing.T) {
 	for _, want := range []string{
 		"inference-1", "key-1", "port-1",
 		"/models/a.rknn", "/models/b.rknn", "/key/b.onnx", "/port/a.onnx",
-		"Shared inference", "Apply and restart",
+		"Shared inference", "Shared models", "Local fallback for shared inference",
+		"Key-only models", "Face Enhance (GFPGAN)", "Setting file", "Apply and restart",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("models page missing %q", want)
@@ -125,7 +127,8 @@ func TestModelFieldsUseEnableChoices(t *testing.T) {
 	}}}
 	fields := modelFieldsFor("diy-key", snap)
 	if len(fields) != 1 || fields[0].Key != "DIYKEY_RAM_MODEL" || fields[0].Kind != "select" ||
-		fields[0].Label != "Detector" || len(fields[0].Options) != 2 {
+		fields[0].Label != "Object detector" || fields[0].Group != "fallback" ||
+		len(fields[0].Options) != 2 {
 		t.Fatalf("model fields = %+v", fields)
 	}
 	v := settingsEnableView(snap.Modules[0].Enable)

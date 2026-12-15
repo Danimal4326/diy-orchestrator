@@ -28,7 +28,8 @@
           {{if .LastRefreshed}}<span class="hint">Loaded {{.LastRefreshed}}</span>{{end}}
         </div>
         <p class="hint">{{.Note}}</p>
-        {{if .Target.EnvFile}}<p class="hint">Setting file <code>{{.Target.EnvFile}}</code>{{if .Target.Restart}} · Restart <code>{{.Target.Restart}}</code>{{end}}</p>{{end}}
+        {{if .Target.EnvFile}}<p class="hint">Setting file <code>{{.Target.EnvFile}}</code>{{if .Target.Unit}} · Restart <code>{{.Target.Unit}}</code>{{else if eq .Target.Restart "manual"}} · Restart manually{{else if .Target.Restart}} · Restart <code>{{.Target.Restart}}</code>{{end}}</p>{{end}}
+        {{if .Target.Note}}<p class="hint">{{.Target.Note}}</p>{{end}}
         {{if .LastError}}<div class="alert bad">{{.LastError}}</div>{{end}}
         {{if .Waiting}}<div class="alert warn">Waiting for {{.Project.Name}} to answer. This page refreshes automatically.</div>{{end}}
         {{if .Snapshot}}

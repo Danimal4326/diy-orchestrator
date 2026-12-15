@@ -66,6 +66,8 @@ type settingsModule struct {
 
 type settingsTarget struct {
 	Kind        string   `json:"kind"`
+	Label       string   `json:"label"`
+	Unit        string   `json:"unit"`
 	Instance    string   `json:"instance"`
 	EnvFile     string   `json:"env_file"`
 	EnvWritable bool     `json:"env_writable"`

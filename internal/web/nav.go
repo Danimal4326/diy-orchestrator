@@ -25,6 +25,7 @@ func coreNodes() []modules.Node {
 		// Deployments exists only while an integration contributes a
 		// deployment type. With no integration there is nothing to deploy.
 		{Key: "deployments", Label: "Deployments", Route: "/deployments", Order: 20, Kind: modules.GatedBuiltin},
+		{Key: "models", Label: "Models", Route: "/models", Order: 35, Kind: modules.Builtin},
 		// Hosts belongs to the host manager module.
 		{Key: "hosts", Label: "Hosts", Route: "/hosts", Order: 30, Kind: modules.GatedBuiltin},
 		{Key: "alerts", Label: "Alerts", Route: "/alerts", Order: 40, Kind: modules.Builtin},
@@ -93,7 +94,7 @@ func reservedRoute(route string) bool {
 	reserved := []string{
 		"/api", "/auth", "/install", "/static", "/healthz",
 		"/hosts", "/deployments", "/setup", "/settings", "/device-settings",
-		"/alerts", "/activity", "/projects", "/csrf",
+		"/models", "/alerts", "/activity", "/projects", "/csrf",
 	}
 	for _, prefix := range reserved {
 		if route == prefix || strings.HasPrefix(route, prefix+"/") {

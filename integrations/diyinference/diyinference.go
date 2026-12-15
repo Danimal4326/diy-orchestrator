@@ -55,5 +55,29 @@ func (Integration) Actions() []control.Action {
 					Help: "Must be exactly reboot."},
 			},
 		},
+		{
+			Name:        "settings.get",
+			Group:       "Settings",
+			Label:       "Read model settings",
+			Description: "Return the shared model selections and current values for this deployment.",
+		},
+		{
+			Name:        "settings.set",
+			Group:       "Settings",
+			Label:       "Apply model settings",
+			Description: "Validate and save the shared detector, face and LPR model selections.",
+			Fields: []control.Field{
+				{Name: "values", Label: "Settings JSON", Type: "secret", Required: true,
+					Help: "JSON object of model setting to value."},
+				{Name: "restart", Label: "Restart after saving", Type: "bool",
+					Help: "Restart the service so the new models take effect."},
+			},
+		},
+		{
+			Name:        "settings.restart",
+			Group:       "Settings",
+			Label:       "Restart inference",
+			Description: "Restart the service so saved model settings take effect.",
+		},
 	}
 }

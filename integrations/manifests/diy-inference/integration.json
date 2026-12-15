@@ -55,6 +55,60 @@
           "help": "Must be exactly reboot."
         }
       ]
+    },
+    {
+      "name": "settings.get",
+      "group": "Settings",
+      "label": "Read model settings",
+      "description": "Return the shared model selections and current values for this deployment.",
+      "destructive": false,
+      "interruptive": false,
+      "long_running": false,
+      "secret_results": null,
+      "fields": null
+    },
+    {
+      "name": "settings.set",
+      "group": "Settings",
+      "label": "Apply model settings",
+      "description": "Validate and save the shared detector, face and LPR model selections.",
+      "destructive": false,
+      "interruptive": false,
+      "long_running": false,
+      "secret_results": null,
+      "fields": [
+        {
+          "name": "values",
+          "label": "Settings JSON",
+          "type": "secret",
+          "required": true,
+          "options": null,
+          "options_from": "",
+          "confirm_source": "",
+          "help": "JSON object of model setting to value."
+        },
+        {
+          "name": "restart",
+          "label": "Restart after saving",
+          "type": "bool",
+          "required": false,
+          "options": null,
+          "options_from": "",
+          "confirm_source": "",
+          "help": "Restart the service so the new models take effect."
+        }
+      ]
+    },
+    {
+      "name": "settings.restart",
+      "group": "Settings",
+      "label": "Restart inference",
+      "description": "Restart the service so saved model settings take effect.",
+      "destructive": false,
+      "interruptive": false,
+      "long_running": false,
+      "secret_results": null,
+      "fields": null
     }
   ],
   "entity": null,

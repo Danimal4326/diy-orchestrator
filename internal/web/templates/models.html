@@ -1,0 +1,80 @@
+{{define "models"}}<!doctype html>
+<html lang="en" data-theme="dark">
+<head>{{template "head" .}}</head>
+<body>
+<div class="app">
+  {{template "sidebar" .}}
+  <main>
+    {{template "topbar" .}}
+    <div class="content">
+      {{if .Notice}}<div class="alert ok">{{.Notice}}</div>{{end}}
+      {{if .Error}}<div class="alert bad">{{.Error}}</div>{{end}}
+      <div class="page-head">
+        <p class="hint">Choose the shared models loaded by diy-inference, or the local and fallback models each key or port loads itself. Changes are saved through each daemon's settings and the service restarts.</p>
+        {{if .CanRefresh}}
+        <form method="post" action="/models" class="inline-form">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="op" value="refresh">
+          <button class="btn small" type="submit">Refresh models</button>
+        </form>
+        {{end}}
+      </div>
+
+      {{range .Cards}}
+      <section class="panel models-card">
+        <div class="panel-head">
+          <h2>{{.Project.Name}}</h2>
+          <span class="hint">{{.KindLabel}} · {{.Project.Kind}}</span>
+          {{if .LastRefreshed}}<span class="hint">Loaded {{.LastRefreshed}}</span>{{end}}
+        </div>
+        <p class="hint">{{.Note}}</p>
+        {{if .LastError}}<div class="alert bad">{{.LastError}}</div>{{end}}
+        {{if .Waiting}}<div class="alert warn">Waiting for {{.Project.Name}} to answer. This page refreshes automatically.</div>{{end}}
+        {{if .Snapshot}}
+          {{if .Fields}}
+          <form method="post" action="/models" class="settings-form">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="op" value="apply">
+            <input type="hidden" name="project_id" value="{{.Project.ID}}">
+            {{$canEdit := .CanEdit}}{{$pid := .Project.ID}}
+            <div class="settings-form-grid">
+              {{range .Fields}}
+              <div class="field">
+                <label for="model-{{$pid}}-{{.Key}}">{{.Label}}</label>
+                {{if eq .Kind "select"}}
+                <select id="model-{{$pid}}-{{.Key}}" name="model_{{.Key}}" {{if not $canEdit}}disabled{{end}}>
+                  {{range .Options}}<option value="{{.Value}}" title="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
+                </select>
+                {{else}}
+                <input id="model-{{$pid}}-{{.Key}}" type="text" name="model_{{.Key}}" value="{{.Value}}" {{if not $canEdit}}disabled{{end}} autocapitalize="off" autocomplete="off" spellcheck="false">
+                {{end}}
+                {{if .Help}}<p class="hint">{{.Help}}</p>{{end}}
+              </div>
+              {{end}}
+            </div>
+            {{if .CanEdit}}
+            <div class="settings-savebar">
+              <span class="hint">Apply saves the changed models and restarts this service.</span>
+              <button class="btn warn" type="submit">Apply and restart</button>
+            </div>
+            {{else}}
+            <p class="hint">View only.</p>
+            {{end}}
+          </form>
+          {{else}}
+          <p class="hint">No model fields are reported by this deployment.</p>
+          {{end}}
+        {{else}}
+          {{if not .Waiting}}<p class="hint">{{if .CanEdit}}No model settings loaded yet. Use Refresh models to ask the agent.{{else}}No model settings are loaded yet. Ask an editor with access to load them.{{end}}</p>{{end}}
+        {{end}}
+      </section>
+      {{else}}
+      <section class="panel"><p class="hint">No diy-inference, diy-key or diy-port deployments are visible.</p></section>
+      {{end}}
+    </div>
+  </main>
+</div>
+{{if .Waiting}}<script>setTimeout(function () { location.reload(); }, 2000);</script>{{end}}
+<script src="/static/app.js"></script>
+</body>
+</html>{{end}}

@@ -376,6 +376,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /groups/{id}/delete", s.admin(s.csrfHTML(s.requireAdmin(http.HandlerFunc(s.handleDeleteGroup)))))
 	mux.Handle("GET /device-settings/{id}", s.admin(view(s.handleDeviceSettings)))
 	mux.Handle("POST /device-settings/{id}", s.admin(s.csrfHTML(edit(s.handleDeviceSettingsForm))))
+	mux.Handle("GET /models", s.admin(http.HandlerFunc(s.handleModels)))
+	mux.Handle("POST /models", s.admin(s.csrfHTML(http.HandlerFunc(s.handleModelsForm))))
 	mux.Handle("POST /settings/security/password", s.admin(s.csrfHTML(s.requireAdmin(http.HandlerFunc(s.handleSecurityPassword)))))
 	mux.Handle("POST /settings/security/oidc", s.admin(s.csrfHTML(s.requireAdmin(http.HandlerFunc(s.handleSecurityOIDC)))))
 	mux.Handle("POST /settings/security/local", s.admin(s.csrfHTML(s.requireAdmin(http.HandlerFunc(s.handleSecurityLocalLogin)))))

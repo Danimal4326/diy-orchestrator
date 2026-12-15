@@ -44,6 +44,7 @@ type settingsEnable struct {
 	Control string   `json:"control"`
 	Key     string   `json:"key"`
 	Kind    string   `json:"kind"`
+	Label   string   `json:"label"`
 	Choices []string `json:"choices"`
 	Default string   `json:"default"`
 	Value   string   `json:"value"`
@@ -244,8 +245,15 @@ func settingsEnableView(e settingsEnable) *settingsFieldView {
 		}
 	case "path":
 		v.Label = "Model path"
-		v.Kind = "text"
-		v.Help = "Set a path to enable this module."
+		if e.Label != "" {
+			v.Label = e.Label
+		}
+		if len(e.Choices) > 0 {
+			v.Kind = "select"
+		} else {
+			v.Kind = "text"
+			v.Help = "Set a path to enable this module."
+		}
 	default:
 		v.Label = "Enabled"
 		v.Kind = "text"

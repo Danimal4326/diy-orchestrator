@@ -117,6 +117,42 @@ func TestModelsPageApplyQueuesSettingsSetWithRestart(t *testing.T) {
 	}
 }
 
+func TestModelFieldsKeepUnlistedCurrentValue(t *testing.T) {
+	snap := &settingsSnapshot{Modules: []settingsModule{{
+		ID: "models",
+		Settings: []settingsField{{
+			Key: "DIYKEY_RAM_MODEL", Label: "Detector", Kind: "select",
+			Value: "/custom/current.onnx", Choices: []string{"/models/a.onnx"},
+		}},
+	}}}
+	fields := modelFieldsFor("diy-key", snap)
+	if len(fields) != 1 || len(fields[0].Options) != 2 {
+		t.Fatalf("fields = %+v", fields)
+	}
+	if fields[0].Options[0].Value != "/custom/current.onnx" ||
+		!fields[0].Options[0].Selected ||
+		!strings.HasPrefix(fields[0].Options[0].Label, "Current:") {
+		t.Fatalf("current option = %+v", fields[0].Options[0])
+	}
+}
+
+func TestSettingsFieldKeepsUnlistedSelectValue(t *testing.T) {
+	v := settingsFieldViewOf(settingsField{
+		Key: "AIPORT_FACE_MODE", Kind: "select", Value: "unlisted",
+		Choices: []string{"local", "remote"},
+	})
+	if v.Choices[0] != "unlisted" || v.Value != "unlisted" {
+		t.Fatalf("select choices = %+v", v.Choices)
+	}
+	e := settingsEnableView(settingsEnable{
+		Key: "DIYKEY_RAM_MODEL", Kind: "path", Value: "/custom/model.onnx",
+		Choices: []string{"/models/a.onnx"},
+	})
+	if e == nil || e.Choices[0] != "/custom/model.onnx" || e.Value != "/custom/model.onnx" {
+		t.Fatalf("enable = %+v", e)
+	}
+}
+
 func TestModelFieldsUseEnableChoices(t *testing.T) {
 	snap := &settingsSnapshot{Modules: []settingsModule{{
 		ID: "tags",

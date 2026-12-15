@@ -186,6 +186,15 @@ func effectiveBool(value string, def any) bool {
 	return !isOffText(fmt.Sprint(def))
 }
 
+func choicesWithValue(choices []string, value string) []string {
+	for _, choice := range choices {
+		if choice == value {
+			return choices
+		}
+	}
+	return append([]string{value}, choices...)
+}
+
 func settingsFieldViewOf(f settingsField) settingsFieldView {
 	v := settingsFieldView{
 		Key:         f.Key,
@@ -215,6 +224,7 @@ func settingsFieldViewOf(f settingsField) settingsFieldView {
 		if v.Value == "" && f.Default != nil {
 			v.Value = fmt.Sprint(f.Default)
 		}
+		v.Choices = choicesWithValue(v.Choices, v.Value)
 	case "secret":
 		v.Kind = "password"
 		v.Value = ""
@@ -245,6 +255,7 @@ func settingsEnableView(e settingsEnable) *settingsFieldView {
 		if v.Value == "" {
 			v.Value = e.Default
 		}
+		v.Choices = choicesWithValue(v.Choices, v.Value)
 	case "path":
 		v.Label = "Model path"
 		if e.Label != "" {
@@ -252,6 +263,7 @@ func settingsEnableView(e settingsEnable) *settingsFieldView {
 		}
 		if len(e.Choices) > 0 {
 			v.Kind = "select"
+			v.Choices = choicesWithValue(v.Choices, v.Value)
 		} else {
 			v.Kind = "text"
 			v.Help = "Set a path to enable this module."
@@ -458,6 +470,8 @@ func (s *Server) deviceSettingsPageData(w http.ResponseWriter, r *http.Request, 
 				data.ModelBlocked = "Unpair all cameras to switch model"
 			case data.ModelInstance == "":
 				data.ModelBlocked = "The agent did not report its instance name. Reload the settings."
+			case data.Model == "":
+				data.ModelBlocked = "The device did not report its model. Choose AI Port or AI Port X explicitly."
 			}
 			data.ModelCanApply = data.ModelBlocked == ""
 		}
@@ -542,18 +556,31 @@ func (s *Server) handleDeviceSettingsForm(w http.ResponseWriter, r *http.Request
 		}
 		http.Redirect(w, r, redirect+"?queued="+r.PostFormValue("op"), http.StatusSeeOther)
 	case "apply":
-		if err := s.checkAction(project, "settings.set"); err != nil {
-			s.render(w, "device_settings", s.deviceSettingsPageData(w, r, project, "", err.Error()))
-			return
-		}
 		snap, _ := s.latestDeviceSettings(project)
 		if snap == nil {
 			s.render(w, "device_settings", s.deviceSettingsPageData(w, r, project, "", "Load the settings before applying changes."))
 			return
 		}
 		values := submittedSettings(r, snap)
+		restart := strings.TrimSpace(r.PostFormValue("restart")) != ""
 		if len(values) == 0 {
+			if restart {
+				if err := s.checkAction(project, "settings.restart"); err != nil {
+					s.render(w, "device_settings", s.deviceSettingsPageData(w, r, project, "", err.Error()))
+					return
+				}
+				if _, err := s.cfg.Control.Submit(project.ID, kind, "settings.restart", nil, false, requestedBy(r)); err != nil {
+					s.render(w, "device_settings", s.deviceSettingsPageData(w, r, project, "", controlFormError(err)))
+					return
+				}
+				http.Redirect(w, r, redirect+"?queued=settings.restart", http.StatusSeeOther)
+				return
+			}
 			s.render(w, "device_settings", s.deviceSettingsPageData(w, r, project, "Nothing changed.", ""))
+			return
+		}
+		if err := s.checkAction(project, "settings.set"); err != nil {
+			s.render(w, "device_settings", s.deviceSettingsPageData(w, r, project, "", err.Error()))
 			return
 		}
 		encoded, err := json.Marshal(values)
@@ -563,7 +590,7 @@ func (s *Server) handleDeviceSettingsForm(w http.ResponseWriter, r *http.Request
 		}
 		params := map[string]any{
 			"values":  string(encoded),
-			"restart": strings.TrimSpace(r.PostFormValue("restart")) != "",
+			"restart": restart,
 		}
 		if _, err := s.cfg.Control.Submit(project.ID, kind, "settings.set", params, false, requestedBy(r)); err != nil {
 			s.render(w, "device_settings", s.deviceSettingsPageData(w, r, project, "", controlFormError(err)))

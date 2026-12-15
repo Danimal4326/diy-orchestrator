@@ -209,11 +209,18 @@ func modelFieldsFor(kind string, snap *settingsSnapshot) []modelsFieldView {
 			Value: f.Value, Help: f.Help,
 		}
 		choices := f.Choices
+		currentMissing := f.Value != "" && !containsString(choices, f.Value)
+		if currentMissing {
+			choices = append([]string{f.Value}, choices...)
+		}
 		if f.Value == "" && !containsString(choices, "") {
 			choices = append([]string{""}, choices...)
 		}
 		for _, choice := range choices {
 			label := modelChoiceLabel(key, choice)
+			if currentMissing && choice == f.Value {
+				label = "Current: " + label
+			}
 			view.Options = append(view.Options, modelsOption{
 				Value: choice, Label: label, Selected: choice == f.Value,
 			})

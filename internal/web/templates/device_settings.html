@@ -52,6 +52,7 @@
           <input type="hidden" name="param_name" value="{{.ModelInstance}}">
           <label class="field-label" for="model-choice">Model</label>
           <select id="model-choice" name="param_model">
+            {{if not .Model}}<option value="" selected disabled>Choose a model</option>{{end}}
             {{range .ModelOptions}}<option value="{{.}}"{{if eq . $.Model}} selected{{end}}>{{.}}</option>{{end}}
           </select>
           <button class="btn primary small" type="submit"{{if not .ModelCanApply}} disabled{{end}}>Apply model</button>

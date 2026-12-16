@@ -251,3 +251,34 @@ func TestModelsPageReadsMissingSnapshot(t *testing.T) {
 		t.Fatalf("queued command = %+v, want settings.get", cmd)
 	}
 }
+
+func TestModelsWaitingAutoRefreshIsCSPCompatible(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	key, _ := project(t, st, "key-1", "diy-key")
+	recordCaps(t, st, key, "diy-key", now, "settings.get", "settings.set", "settings.restart")
+	rr := serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/models", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("models status = %d", rr.Code)
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, `data-auto-refresh="2000"`) {
+		t.Fatalf("waiting page missing external refresh marker: %s", body)
+	}
+	if strings.Contains(body, "<script>setTimeout") || strings.Contains(body, "location.reload();") {
+		t.Fatal("waiting page still contains an inline reload script")
+	}
+	csp := rr.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "unsafe-inline") {
+		t.Fatalf("Content-Security-Policy = %q", csp)
+	}
+	app := serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/static/app.js", nil))
+	if app.Code != http.StatusOK {
+		t.Fatalf("app.js status = %d", app.Code)
+	}
+	for _, want := range []string{"[data-auto-refresh]", "setTimeout", "window.location.reload", "initAutoRefresh"} {
+		if !strings.Contains(app.Body.String(), want) {
+			t.Errorf("app.js missing %q", want)
+		}
+	}
+}

@@ -364,6 +364,33 @@ func TestDeviceSettingsRequiresExplicitLoad(t *testing.T) {
 	}
 }
 
+func TestDeviceSettingsWaitingAutoRefreshIsExternal(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	p, _ := project(t, st, "key-1", "diy-key")
+	recordCaps(t, st, p, "diy-key", now, "settings.get", "settings.set", "settings.restart")
+
+	rr := settingsForm(t, srv.Handler(), p.ID, url.Values{"op": {"refresh"}})
+	if rr.Code != http.StatusSeeOther {
+		t.Fatalf("refresh status = %d", rr.Code)
+	}
+	rr = serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/device-settings/"+p.ID, nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("waiting page status = %d", rr.Code)
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, "Waiting for the agent to run settings.get") ||
+		!strings.Contains(body, `data-auto-refresh="2000"`) {
+		t.Fatalf("waiting page missing auto-refresh state: %s", body)
+	}
+	if strings.Contains(body, "<script>setTimeout") || strings.Contains(body, "location.reload();") {
+		t.Fatal("waiting page contains an inline reload script")
+	}
+	if csp := rr.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") {
+		t.Fatalf("Content-Security-Policy = %q", csp)
+	}
+}
+
 func TestDeviceSettingsSaveAndRestartWithoutSetCapability(t *testing.T) {
 	now := time.Now().UTC()
 	srv, st := testServer(t, 60, now)

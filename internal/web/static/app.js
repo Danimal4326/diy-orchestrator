@@ -1,5 +1,20 @@
 (function () {
   var root = document.documentElement;
+  var autoRefreshTimer = null;
+
+  function initAutoRefresh() {
+    if (autoRefreshTimer) {
+      clearTimeout(autoRefreshTimer);
+      autoRefreshTimer = null;
+    }
+    var target = document.querySelector('[data-auto-refresh]');
+    if (!target) return;
+    var ms = parseInt(target.getAttribute('data-auto-refresh'), 10);
+    if (!isFinite(ms) || ms < 250) return;
+    autoRefreshTimer = setTimeout(function () {
+      window.location.reload();
+    }, ms);
+  }
 
   function initTheme() {
     var btn = document.getElementById('theme-toggle');
@@ -289,6 +304,7 @@
   }
 
   function initPage() {
+    initAutoRefresh();
     initTheme();
     initAccent();
     initConfirm();

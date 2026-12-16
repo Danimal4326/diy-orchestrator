@@ -6,7 +6,7 @@
   {{template "sidebar" .}}
   <main>
     {{template "topbar" .}}
-    <div class="content">
+    <div class="content"{{if .Waiting}} data-auto-refresh="2000"{{end}}>
       {{if .Notice}}<div class="alert ok">{{.Notice}}</div>{{end}}
       {{if .Error}}<div class="alert bad">{{.Error}}</div>{{end}}
       <div class="page-head">
@@ -82,7 +82,6 @@
     </div>
   </main>
 </div>
-{{if .Waiting}}<script>setTimeout(function () { location.reload(); }, 2000);</script>{{end}}
 <script src="/static/app.js"></script>
 </body>
 </html>{{end}}

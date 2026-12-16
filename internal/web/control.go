@@ -675,7 +675,8 @@ func (s *Server) deploymentPageData(w http.ResponseWriter, r *http.Request, proj
 
 	addSite := false
 	addInstance := false
-	settingsParity := allowed["settings.get"] && allowed["settings.set"]
+	// settings.get alone still gives a useful read-only device settings page.
+	settingsParity := allowed["settings.get"]
 	groupOrder := make([]string, 0)
 	grouped := make(map[string][]actionView)
 	for _, a := range s.integrations.Actions(kind) {

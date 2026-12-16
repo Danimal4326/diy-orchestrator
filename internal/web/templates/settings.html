@@ -14,14 +14,16 @@
         <div class="panel-head">
           <h2>Integrations</h2>
           <span class="hint">orchestrator {{.Version}}</span>
+          {{if .IntegrationDir}}
           <div class="right">
             <form method="post" action="/settings/integrations/refresh">
               <input type="hidden" name="csrf" value="{{.CSRF}}">
               <button class="btn small" type="submit">Refresh</button>
             </form>
           </div>
+          {{end}}
         </div>
-        <p class="hint">Enable or disable an integration immediately, with no restart. Refresh rescans {{if .IntegrationDir}}<code>{{.IntegrationDir}}</code>{{else}}the integration directory{{end}} for new manifests. A manifest that needs a missing host command or a newer orchestrator is blocked until you install or upgrade, then restart.</p>
+        <p class="hint">Enable or disable an integration immediately, with no restart. {{if .IntegrationDir}}Refresh rescans <code>{{.IntegrationDir}}</code> for new manifests.{{else}}No integration directory is configured; drop-in manifests cannot be rescanned.{{end}} A manifest that needs a missing host command or a newer orchestrator is blocked until you install or upgrade, then restart.</p>
         {{if .BlockedCount}}<div class="alert warn"><strong>Restart required.</strong> {{.BlockedCount}} integration(s) are waiting for a dependency or a newer build. Install or upgrade, then restart diyorchestrator.</div>{{end}}
         <table class="projects-table integrations-table">
           <thead><tr><th>Integration</th><th>Category</th><th>Status</th><th></th></tr></thead>

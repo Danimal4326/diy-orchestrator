@@ -15,10 +15,9 @@ import (
 
 func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 	projects := s.accessibleProjects(r, s.visibleDeploymentProjects(s.cfg.Store.Snapshot()))
-	devices, healthy, degraded, alerts := s.buildDevices(projects)
+	devices, healthy, degraded, _ := s.buildDevices(projects)
 	base := s.newBase(w, r, "Fleet overview", fmt.Sprintf("%d deployments enrolled", len(projects)), "fleet")
 	base.DevicesCount = s.visibleDeploymentCount(r)
-	base.AlertCount = alerts
 	s.render(w, "fleet", fleetData{
 		baseData:      base,
 		HealthyCount:  healthy,

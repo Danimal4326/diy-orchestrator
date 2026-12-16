@@ -364,6 +364,20 @@ func TestDeviceSettingsRequiresExplicitLoad(t *testing.T) {
 	}
 }
 
+func TestDeploymentLinksReadOnlyDeviceSettings(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	p, _ := project(t, st, "key-1", "diy-key")
+	recordCaps(t, st, p, "diy-key", now, "settings.get")
+	rr := serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/deployments/"+p.ID, nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("deployment status = %d", rr.Code)
+	}
+	if !strings.Contains(rr.Body.String(), "Open device settings") {
+		t.Fatal("read-only device settings page has no route from the deployment")
+	}
+}
+
 func TestDeviceSettingsWaitingAutoRefreshIsExternal(t *testing.T) {
 	now := time.Now().UTC()
 	srv, st := testServer(t, 60, now)

@@ -96,6 +96,7 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 			status, class = "resolved", "muted"
 			data.ResolvedCount++
 		default:
+			class = "warn"
 			data.ActiveCount++
 		}
 		_, projectExists := s.cfg.Store.Get(a.ProjectID)

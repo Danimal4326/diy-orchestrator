@@ -1787,6 +1787,7 @@ const loginTemplate = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sign in - diy suite</title>
 <link rel="stylesheet" href="/static/app.css">
+<script src="/static/theme-init.js"></script>
 </head>
 <body class="auth-body">
 <main class="auth-shell">
@@ -1817,6 +1818,7 @@ const passwordTemplate = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Change password - diy suite</title>
 <link rel="stylesheet" href="/static/app.css">
+<script src="/static/theme-init.js"></script>
 </head>
 <body class="auth-body">
 <main class="auth-shell">
@@ -1845,6 +1847,7 @@ const setupTemplate = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Set up administrator - diy suite</title>
 <link rel="stylesheet" href="/static/app.css">
+<script src="/static/theme-init.js"></script>
 </head>
 <body class="auth-body">
 <main class="auth-shell">

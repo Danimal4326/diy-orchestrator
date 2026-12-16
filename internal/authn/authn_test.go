@@ -11,6 +11,16 @@ import (
 	"time"
 )
 
+func TestAuthTemplatesLoadThemeInit(t *testing.T) {
+	for name, tmpl := range map[string]string{
+		"login": loginTemplate, "password": passwordTemplate, "setup": setupTemplate,
+	} {
+		if !strings.Contains(tmpl, `<script src="/static/theme-init.js"></script>`) {
+			t.Errorf("%s template does not load theme-init.js", name)
+		}
+	}
+}
+
 func testManager(t *testing.T) *Manager {
 	t.Helper()
 	key := make([]byte, 32)

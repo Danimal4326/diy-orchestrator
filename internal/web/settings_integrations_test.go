@@ -204,6 +204,28 @@ func TestSettingsRefreshBlocksMissingDependencyAndPromotesIt(t *testing.T) {
 	}
 }
 
+func TestSettingsRefreshButtonOnlyWithIntegrationDir(t *testing.T) {
+	srv, _ := newIntegrationSettingsServer(t, "", filepath.Join(t.TempDir(), "integrations.json"))
+	rr := serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/settings", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("settings without dir = %d", rr.Code)
+	}
+	body := rr.Body.String()
+	if strings.Contains(body, "/settings/integrations/refresh") {
+		t.Error("Refresh button shown without an integration directory")
+	}
+	if !strings.Contains(body, "No integration directory is configured") {
+		t.Error("settings page does not explain why Refresh is hidden")
+	}
+
+	dir := t.TempDir()
+	srv, _ = newIntegrationSettingsServer(t, dir, filepath.Join(t.TempDir(), "integrations.json"))
+	rr = serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/settings", nil))
+	if !strings.Contains(rr.Body.String(), "/settings/integrations/refresh") {
+		t.Error("Refresh button missing with an integration directory")
+	}
+}
+
 func TestSettingsRefreshBlocksOldOrchestrator(t *testing.T) {
 	old := buildinfo.Version
 	buildinfo.Version = "1.0.0"

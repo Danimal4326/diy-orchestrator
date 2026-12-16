@@ -69,6 +69,8 @@ func TestModelsPageShowsChoicesAndRoutesByDaemon(t *testing.T) {
 		"/models/a.rknn", "/models/b.rknn", "/key/b.onnx", "/port/a.onnx",
 		"Shared inference", "Shared models", "Local fallback for shared inference",
 		"Key-only models", "Face Enhance (GFPGAN)", "Setting file", "Apply and restart",
+		"Port-local face and LPR model paths are fixed by the port package",
+		"are not configurable here",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("models page missing %q", want)

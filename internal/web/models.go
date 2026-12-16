@@ -95,7 +95,7 @@ var modelGroups = map[string][]modelGroupSpec{
 	},
 	"diy-port": {{
 		ID: "fallback", Name: "Local detector fallback",
-		Hint: "Used only when the port runs its detector locally or falls back locally. In remote or shared mode, diy-inference owns the detector.",
+		Hint: "Used only when the port runs its detector locally or falls back locally. In remote or shared mode, diy-inference owns the detector. Port-local face and LPR model paths are fixed and not configurable.",
 	}},
 }
 
@@ -118,7 +118,7 @@ func modelKindNote(kind string) string {
 	case "diy-key":
 		return "The key's local fallback and key-only models. This card does not change the shared model on diy-inference."
 	case "diy-port":
-		return "The port's local detector fallback. This card does not change the shared model on diy-inference."
+		return "The port's local detector fallback. This card does not change the shared model on diy-inference. Port-local face and LPR model paths are fixed by the port package and are not configurable here; Face and LPR use shared inference in remote or shared mode."
 	}
 	return ""
 }

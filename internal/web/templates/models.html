@@ -10,7 +10,7 @@
       {{if .Notice}}<div class="alert ok">{{.Notice}}</div>{{end}}
       {{if .Error}}<div class="alert bad">{{.Error}}</div>{{end}}
       <div class="page-head">
-        <p class="hint">Shared models are owned by diy-inference, and key and port clients use them in remote or shared inference mode. Each key or port card controls only that daemon's own local or fallback models. Applying a card saves that daemon's setting file and restarts that daemon.</p>
+        <p class="hint">Shared models are owned by diy-inference, and key and port clients use them in remote or shared inference mode. Each key card controls the key's local fallback and key-only models. Each port card controls only the port's local object detector path; port-local face and LPR model paths are fixed by the port package and are not configurable here. Applying a card saves that daemon's setting file and restarts that daemon.</p>
         {{if .CanRefresh}}
         <form method="post" action="/models" class="inline-form">
           <input type="hidden" name="csrf" value="{{.CSRF}}">

@@ -80,12 +80,61 @@ func (s *Server) handleCommandNext(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_wait", err.Error())
 		return
 	}
-	cmd, ok := s.cfg.Control.WaitNext(r.Context(), project.ID, wait)
-	if !ok {
-		w.WriteHeader(http.StatusNoContent)
+	if wait <= 0 {
+		cmd, ok := s.cfg.Control.Next(project.ID)
+		if !ok {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"command": cmd})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"command": cmd})
+	deadline := time.Now().Add(wait)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		ready, err := s.cfg.Control.WaitReady(r.Context(), project.ID, remaining)
+		if err != nil {
+			if errors.Is(err, control.ErrTooManyWaiters) {
+				w.Header().Set("Retry-After", "1")
+				writeJSONError(w, http.StatusTooManyRequests, "too_many_waiters",
+					"too many open command waits for this project")
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, "wait_failed", err.Error())
+			return
+		}
+		if !ready {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		// Re-check the key and project before claiming so a revocation or
+		// integration change during the wait cannot receive a command.
+		now := s.now()
+		freshProject, _, authErr := s.cfg.Store.Authenticate(token, now, apikey.ScopeControl)
+		if authErr != nil {
+			writeUnauthorized(w)
+			return
+		}
+		freshKind := projectKind(freshProject)
+		if freshKind == "" {
+			writeJSONError(w, http.StatusConflict, "no_kind", "the project has not reported a kind yet")
+			return
+		}
+		if problem := s.integrationProblem(freshKind); problem != nil {
+			problem.write(w)
+			return
+		}
+		cmd, ok := s.cfg.Control.Next(freshProject.ID)
+		if !ok {
+			continue
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"command": cmd})
+		return
+	}
 }
 
 type commandResultRequest struct {

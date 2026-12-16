@@ -43,10 +43,20 @@ the next report.
 ### Fetch a command
 
     GET /api/v1/commands
+    GET /api/v1/commands?wait=25s
     Authorization: Bearer <control key>
 
 Returns `200` with one command, or `204 No Content` when nothing is pending or
 another command is still in flight.
+
+An optional `wait` duration or number of seconds parks the request until a
+command is queued or the timeout expires. The server caps the wait at 25 seconds
+to stay below its HTTP write timeout. At most four requests may wait for one
+project at once; an extra request gets `429 Too Many Requests` with
+`Retry-After: 1`. A parked request re-checks the control key, key expiry, project
+kind and integration state before claiming a command, so a key revoked or an
+integration disabled during the wait cannot receive one. Command completion
+wakes waiters for the next command.
 
     {
       "command": {
@@ -66,7 +76,10 @@ another command is still in flight.
 The fetch marks the command delivered and starts a 60-second lease. Only one
 command per project is in flight at a time.
 
-The agent should poll every 5 seconds. It must remember the last completed
+Agents should use `?wait=25s` with a client timeout longer than the wait. A
+clean `204` is normal and the next long poll can start immediately; transport
+errors use jittered backoff and must not treat a revoked key's `401` or a waiter
+cap `429` as a successful idle wait. The agent must remember the last completed
 command IDs and ignore a redelivery it has already executed. Delivery is
 at-least-once: if the agent fetches a command and crashes before posting the
 result, the lease expires and the command is redelivered, up to three attempts.
@@ -331,7 +344,9 @@ restart is applied after the result is posted.
 
 ## Agent requirements
 
-- Poll `GET /api/v1/commands` every 5 seconds, with the control key.
+- Long-poll `GET /api/v1/commands?wait=25s` with the control key and a client
+  timeout longer than the wait. Treat `204` as normal and reconnect immediately;
+  use jittered backoff for transport failures and honor `Retry-After` on `429`.
 - Deduplicate by command ID; the channel is at-least-once.
 - Validate the action and parameters again locally.
 - Re-check preconditions; the model switch needs a writable env file and a known model.

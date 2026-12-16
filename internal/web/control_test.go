@@ -829,3 +829,85 @@ func TestCommandWaitRejectsInvalidValue(t *testing.T) {
 		t.Fatalf("invalid wait status = %d", rr.Code)
 	}
 }
+
+func TestCommandLongPollReauthenticatesAfterRevocation(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	p, _ := project(t, st, "key-1", "diy-key")
+	recordCaps(t, st, p, "diy-key", now, "host.reboot")
+	view, token, err := st.AddKey(p.ID, "control", []string{apikey.ScopeControl}, 0)
+	if err != nil {
+		t.Fatalf("AddKey control: %v", err)
+	}
+	var controlID string
+	for _, k := range view.Keys {
+		if k.Name == "control" {
+			controlID = k.ID
+		}
+	}
+	if controlID == "" {
+		t.Fatal("control key id not found")
+	}
+	h := srv.Handler()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/commands?wait=2s", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		done <- serve(h, req)
+	}()
+	time.Sleep(30 * time.Millisecond)
+	if err := st.RevokeKey(p.ID, controlID); err != nil {
+		t.Fatalf("RevokeKey: %v", err)
+	}
+	if _, err := srv.cfg.Control.Submit(p.ID, "diy-key", "host.reboot", nil, true, "test"); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	select {
+	case rr := <-done:
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("revoked long poll status = %d body=%s", rr.Code, rr.Body.String())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("revoked long poll did not return")
+	}
+	commands := srv.cfg.Control.List(p.ID, 10)
+	if len(commands) != 1 || string(commands[0].Status) != "pending" {
+		t.Fatalf("revoked delivery claimed command: %+v", commands)
+	}
+}
+
+func TestCommandLongPollLimitsWaitersPerProject(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	p, _ := project(t, st, "key-1", "diy-key")
+	key := controlKey(t, st, p.ID)
+	h := srv.Handler()
+	done := make(chan int, 4)
+	for i := 0; i < 4; i++ {
+		go func() {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/commands?wait=200ms", nil)
+			req.Header.Set("Authorization", "Bearer "+key)
+			done <- serve(h, req).Code
+		}()
+	}
+	time.Sleep(60 * time.Millisecond)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/commands?wait=200ms", nil)
+	req.Header.Set("Authorization", "Bearer "+key)
+	rr := serve(h, req)
+	if rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("extra waiter status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get("Retry-After"); got != "1" {
+		t.Fatalf("Retry-After = %q, want 1", got)
+	}
+	for i := 0; i < 4; i++ {
+		select {
+		case code := <-done:
+			if code != http.StatusNoContent {
+				t.Fatalf("waiter status = %d, want 204", code)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("waiter did not finish")
+		}
+	}
+}

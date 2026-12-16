@@ -554,7 +554,7 @@ Agent endpoints:
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| GET | `/api/v1/commands` | control key | Fetch the next pending command, or `204` |
+| GET | `/api/v1/commands` | control key | Fetch the next pending command, or `204`; optional `?wait=25s` long-poll |
 | POST | `/api/v1/commands/{id}/result` | control key | Post `succeeded` or `failed` |
 
 Admin endpoints, behind a local administrator session or OIDC, plus CSRF:
@@ -570,6 +570,11 @@ or unloaded integration with `unknown_integration` or `integration_not_loaded`.
 `GET /api/v1/commands` returns 503 with `Retry-After` while the kind is
 unloaded; the agent should back off and keep its key. Deleting the project
 remains available for cleanup.
+
+`wait` accepts a duration or seconds and is capped at 25 seconds. At most four
+requests may wait for one project; another gets `429` with `Retry-After: 1`.
+Before claiming a command after a wait, the server re-checks the control key,
+expiry, project kind and integration state. An idle timeout returns `204`.
 
 Capabilities are advertised in the report (`capabilities`), and the
 orchestrator only accepts advertised actions. Commands are held in memory only;

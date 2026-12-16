@@ -234,6 +234,7 @@ type deploymentPage struct {
 	ShowProtectHint  bool
 	AddInstance      bool
 	SettingsParity   bool
+	Models           *modelEditorView
 	ManageTitle      string
 	Groups           []actionGroup
 	Usage            []usageView
@@ -766,9 +767,15 @@ func (s *Server) deploymentPageData(w http.ResponseWriter, r *http.Request, proj
 		CanDecommission:  accessRank(level) >= accessRank(store.AccessDecommission),
 		CanDeploy:        canEdit && canDeploy,
 		CanManageAccess:  principal.Admin,
-		AccessRows:       accessRows,
-		AccessGroups:     accessGroups,
-		AccessUsers:      accessUsers,
+		Models: func() *modelEditorView {
+			if len(modelSettingKeys[kind]) == 0 {
+				return nil
+			}
+			return s.modelsEditor(r, project, kind, canEdit, "deployment", base.CSRF)
+		}(),
+		AccessRows:   accessRows,
+		AccessGroups: accessGroups,
+		AccessUsers:  accessUsers,
 	}
 }
 

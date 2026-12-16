@@ -390,6 +390,17 @@ posts the result before restarting the unit. The snapshot is held in memory with
 the command result, so a restart of the orchestrator asks the agent to load it
 again.
 
+A deployment page also renders **Models** for `diy-inference`, `diy-key` and
+`diy-port`. The `diy-inference` editor selects the shared host models. On
+key and port deployments each shared-capable feature selects **Shared inference**
+or **Local** first. Shared inference chooses a registered `diy-inference`
+deployment that advertises an HTTP(S) base URL through `instance.address`;
+only registered inference deployments are offered. The host's loaded model is
+managed on that host, not selected per client. The fallback selector is
+explicit: wait for shared inference, or use the local model. Model changes are
+submitted as one `settings.set` command with restart, and the model keys are
+omitted from the generic Device settings form to keep one editing surface.
+
 Commands are queued for the enrolled agent and run on that agent's host. The
 orchestrator never executes them locally. The diy-sdwan `site.create` action
 adds a site to the enrolled hub's inventory, not a new daemon on the

@@ -554,6 +554,13 @@ pre { background: var(--panel); border: 1px solid var(--line); border-radius: 6p
 .module-desc { margin: 4px 0 10px; }
 .module-enable { max-width: 360px; margin: 6px 0 10px; }
 .settings-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; align-items: start; margin-top: 8px; }
+.model-feature { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; }
+.model-feature h3 { margin: 0 0 4px; font-size: 14px; }
+.model-feature [data-model-shared], .model-feature [data-model-local], .model-local-models { margin-top: 8px; }
+.model-feature [data-model-local] { border-left: 2px solid var(--line); padding-left: 12px; }
+.model-local-models { border-top: 1px solid var(--line); padding-top: 14px; margin-bottom: 14px; }
+.model-local-models h3 { margin: 0 0 4px; font-size: 14px; }
+.model-settings-form { margin-top: 10px; }
 .settings-form-grid .field { margin-bottom: 12px; }
 .settings-advanced summary { cursor: pointer; color: var(--muted); font-size: 12px; margin: 8px 0; }
 .settings-savebar { position: sticky; bottom: 12px; z-index: 3; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; box-shadow: var(--shadow); margin: 8px 0 14px; }

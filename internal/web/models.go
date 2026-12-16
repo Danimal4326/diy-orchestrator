@@ -2,19 +2,19 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	urlpkg "net/url"
 	"path/filepath"
+	"sort"
 	"strings"
 
-	"github.com/hutchx86/diy-orchestrator/internal/control"
 	"github.com/hutchx86/diy-orchestrator/internal/store"
 )
 
-// The Models page is a front end over each daemon's settings catalog. The
-// daemon owns the files and validation; the orchestrator only shows the
-// choices its settings.get returned and submits selected values via
-// settings.set. Shared roles live on diy-inference; key and port show their
-// local and fallback models.
+// modelSettingKeys are the local model fields each daemon exposes through
+// settings.get. Source, host and fallback controls map to the mode, URL and
+// fallback keys in the same snapshot.
 var modelSettingKeys = map[string][]string{
 	"diy-inference": {
 		"DIY_INFERENCE_MODEL",
@@ -45,12 +45,6 @@ type modelRoleSpec struct {
 	Group string
 }
 
-type modelGroupSpec struct {
-	ID   string
-	Name string
-	Hint string
-}
-
 var modelRoles = map[string]map[string]modelRoleSpec{
 	"diy-inference": {
 		"DIY_INFERENCE_MODEL":              {Label: "Object detector", Group: "shared"},
@@ -78,51 +72,6 @@ var modelRoles = map[string]map[string]modelRoleSpec{
 	},
 }
 
-var modelGroups = map[string][]modelGroupSpec{
-	"diy-inference": {{
-		ID: "shared", Name: "Shared models",
-		Hint: "Loaded by diy-inference. Key and port clients use these in remote or shared inference mode.",
-	}},
-	"diy-key": {
-		{
-			ID: "fallback", Name: "Local fallback for shared inference",
-			Hint: "Used only in local mode or with explicit local fallback. While remote or shared inference is active, the shared models above are used.",
-		},
-		{
-			ID: "key", Name: "Key-only models",
-			Hint: "Loaded by the key itself. diy-inference does not serve these.",
-		},
-	},
-	"diy-port": {{
-		ID: "fallback", Name: "Local detector fallback",
-		Hint: "Used only when the port runs its detector locally or falls back locally. In remote or shared mode, diy-inference owns the detector. Port-local face and LPR model paths are fixed and not configurable.",
-	}},
-}
-
-func modelKindLabel(kind string) string {
-	switch kind {
-	case "diy-inference":
-		return "Shared inference"
-	case "diy-key":
-		return "AI Key"
-	case "diy-port":
-		return "AI Port"
-	}
-	return kind
-}
-
-func modelKindNote(kind string) string {
-	switch kind {
-	case "diy-inference":
-		return "Shared models for key and port clients in remote or shared inference mode."
-	case "diy-key":
-		return "The key's local fallback and key-only models. This card does not change the shared model on diy-inference."
-	case "diy-port":
-		return "The port's local detector fallback. This card does not change the shared model on diy-inference. Port-local face and LPR model paths are fixed by the port package and are not configurable here; Face and LPR use shared inference in remote or shared mode."
-	}
-	return ""
-}
-
 type modelsOption struct {
 	Value    string
 	Label    string
@@ -130,50 +79,136 @@ type modelsOption struct {
 }
 
 type modelsFieldView struct {
-	Key     string
-	Label   string
-	Group   string
-	Kind    string
-	Value   string
-	Help    string
-	Options []modelsOption
+	Key      string
+	Label    string
+	Group    string
+	Kind     string
+	Value    string
+	Help     string
+	Options  []modelsOption
+	Disabled bool
 }
 
-type modelsSection struct {
-	Name   string
-	Hint   string
-	Fields []modelsFieldView
+type modelHostView struct {
+	ProjectID string
+	Name      string
+	Address   string
+	Detail    string
+	Disabled  bool
+	Selected  bool
+	Supports  map[string]bool
 }
 
-type modelsCard struct {
-	Project       store.ProjectView
-	KindLabel     string
+type modelFeatureSpec struct {
+	ID          string
+	Name        string
+	Help        string
+	ModeKey     string
+	URLKey      string
+	FallbackKey string
+	TokenKey    string
+	DefaultMode string
+	SharedModes []string
+	LocalKeys   []string
+	LocalFixed  string
+}
+
+var modelFeatureSpecs = map[string][]modelFeatureSpec{
+	"diy-key": {
+		{
+			ID: "detector", Name: "Object detector",
+			Help:    "Shared inference tags events with the host's detector. Local uses the key's detector.",
+			ModeKey: "DIYKEY_MODELD_MODE", URLKey: "DIYKEY_MODELD_URL",
+			FallbackKey: "DIYKEY_MODELD_FALLBACK", TokenKey: "DIYKEY_MODELD_TOKEN",
+			DefaultMode: "auto", SharedModes: []string{"remote", "auto"},
+			LocalKeys: []string{"DIYKEY_RAM_MODEL"},
+		},
+		{
+			ID: "faces", Name: "Faces",
+			Help:    "Shared inference finds faces and embeddings through the host. Local uses the key's face pair.",
+			ModeKey: "DIYKEY_FACE_MODE", URLKey: "DIYKEY_FACE_MODELD_URL",
+			FallbackKey: "DIYKEY_FACE_FALLBACK", TokenKey: "DIYKEY_FACE_MODELD_TOKEN",
+			DefaultMode: "local", SharedModes: []string{"remote"},
+			LocalKeys: []string{"DIYKEY_FACE_MODELS"},
+		},
+		{
+			ID: "lpr", Name: "Licence plates",
+			Help:    "Shared inference reads plates through the host. Local uses the key's fast-alpr models.",
+			ModeKey: "DIYKEY_LPR_MODE", URLKey: "DIYKEY_LPR_MODELD_URL",
+			FallbackKey: "DIYKEY_LPR_FALLBACK", TokenKey: "DIYKEY_LPR_MODELD_TOKEN",
+			DefaultMode: "local", SharedModes: []string{"remote"},
+			LocalKeys: []string{"DIYKEY_LPR_DETECTOR_MODEL", "DIYKEY_LPR_OCR_MODEL"},
+		},
+	},
+	"diy-port": {
+		{
+			ID: "detector", Name: "Object detector",
+			Help:    "Shared inference uses the host's detector. Local uses the port's detector model.",
+			ModeKey: "AIPORT_DETECTOR", URLKey: "AIPORT_MODELD_URL",
+			FallbackKey: "AIPORT_MODELD_FALLBACK", TokenKey: "AIPORT_MODELD_TOKEN",
+			DefaultMode: "auto", SharedModes: []string{"remote"},
+			LocalKeys: []string{"AIPORT_MODEL_PATH"},
+		},
+		{
+			ID: "faces", Name: "Faces",
+			Help:    "Shared inference uses the host's /faces endpoint. Port-local face models are fixed by the package.",
+			ModeKey: "AIPORT_FACE_MODE", URLKey: "AIPORT_FACE_MODELD_URL",
+			FallbackKey: "AIPORT_FACE_FALLBACK", TokenKey: "AIPORT_FACE_MODELD_TOKEN",
+			DefaultMode: "local", SharedModes: []string{"remote"},
+			LocalFixed: "YuNet + SFace (fixed package model)",
+		},
+		{
+			ID: "lpr", Name: "Licence plates",
+			Help:    "Shared inference uses the host's /lpr endpoint. Port-local plate models are fixed by the package.",
+			ModeKey: "AIPORT_LPR_MODE", URLKey: "AIPORT_LPR_MODELD_URL",
+			FallbackKey: "AIPORT_LPR_FALLBACK", TokenKey: "AIPORT_LPR_MODELD_TOKEN",
+			DefaultMode: "local", SharedModes: []string{"remote"},
+			LocalFixed: "fast-alpr (fixed package models)",
+		},
+	},
+}
+
+type modelFeatureView struct {
+	ID             string
+	Name           string
+	Help           string
+	Source         string
+	Host           string
+	HostRegistered bool
+	Hosts          []modelHostView
+	Fallback       string
+	LocalFields    []modelsFieldView
+	LocalFixed     string
+	TokenKey       string
+	TokenSet       bool
+	ReadOnly       bool
+}
+
+type modelEditorView struct {
+	ProjectID     string
+	CSRF          string
+	Return        string
+	Kind          string
 	Note          string
-	Target        settingsTarget
-	Snapshot      bool
+	Features      []modelFeatureView
+	LocalTitle    string
+	LocalNote     string
+	LocalModels   []modelsFieldView
+	HasSnapshot   bool
 	Waiting       bool
+	PendingAction string
 	LastError     string
-	LastRefreshed string
-	Fields        []modelsFieldView
-	Sections      []modelsSection
+	Blocked       string
 	CanEdit       bool
+	CanLoad       bool
+	CanApply      bool
 }
 
-type modelsPage struct {
-	baseData
-	Cards      []modelsCard
-	Notice     string
-	Error      string
-	Waiting    bool
-	CanRefresh bool
-}
-
-func modelFieldsFor(kind string, snap *settingsSnapshot) []modelsFieldView {
-	if snap == nil {
-		return nil
-	}
-	wanted := modelSettingKeys[kind]
+func snapshotFieldMap(snap *settingsSnapshot) map[string]settingsField {
 	fields := make(map[string]settingsField)
+	if snap == nil {
+		return fields
+	}
 	for _, m := range snap.Modules {
 		for _, f := range m.Settings {
 			fields[f.Key] = f
@@ -189,45 +224,27 @@ func modelFieldsFor(kind string, snap *settingsSnapshot) []modelsFieldView {
 			}
 			fields[m.Enable.Key] = settingsField{
 				Key: m.Enable.Key, Label: label, Kind: kind,
-				Value: m.Enable.Value, Choices: m.Enable.Choices,
+				Default: m.Enable.Default, Choices: m.Enable.Choices, Value: m.Enable.Value,
 			}
 		}
 	}
-	out := make([]modelsFieldView, 0, len(wanted))
-	for _, key := range wanted {
-		f, ok := fields[key]
-		if !ok {
-			continue
-		}
-		role := modelRoles[kind][key]
-		label := role.Label
-		if label == "" {
-			label = f.Label
-		}
-		view := modelsFieldView{
-			Key: key, Label: label, Group: role.Group, Kind: f.Kind,
-			Value: f.Value, Help: f.Help,
-		}
-		choices := f.Choices
-		currentMissing := f.Value != "" && !containsString(choices, f.Value)
-		if currentMissing {
-			choices = append([]string{f.Value}, choices...)
-		}
-		if f.Value == "" && !containsString(choices, "") {
-			choices = append([]string{""}, choices...)
-		}
-		for _, choice := range choices {
-			label := modelChoiceLabel(key, choice)
-			if currentMissing && choice == f.Value {
-				label = "Current: " + label
-			}
-			view.Options = append(view.Options, modelsOption{
-				Value: choice, Label: label, Selected: choice == f.Value,
-			})
-		}
-		out = append(out, view)
+	for _, f := range snap.System {
+		fields[f.Key] = f
 	}
-	return out
+	return fields
+}
+
+func effectiveSettingValue(f settingsField) string {
+	if f.Secret {
+		return ""
+	}
+	if strings.TrimSpace(f.Value) != "" {
+		return f.Value
+	}
+	if f.Kind == "select" && f.Default != nil {
+		return fmt.Sprint(f.Default)
+	}
+	return f.Value
 }
 
 func modelChoiceLabel(key, choice string) string {
@@ -246,29 +263,81 @@ func modelChoiceLabel(key, choice string) string {
 	return base
 }
 
-func modelSections(kind string, fields []modelsFieldView) []modelsSection {
-	byGroup := make(map[string][]modelsFieldView)
-	for _, field := range fields {
-		byGroup[field.Group] = append(byGroup[field.Group], field)
+func modelFieldView(key, label, group string, f settingsField) modelsFieldView {
+	view := modelsFieldView{
+		Key: key, Label: label, Group: group, Kind: "text",
+		Value: f.Value, Help: f.Help,
 	}
-	sections := make([]modelsSection, 0, len(modelGroups[kind]))
-	for _, group := range modelGroups[kind] {
-		if len(byGroup[group.ID]) == 0 {
+	if f.Kind != "select" {
+		return view
+	}
+	choices := append([]string(nil), f.Choices...)
+	value := f.Value
+	if value == "" && !containsString(choices, "") {
+		choices = append([]string{""}, choices...)
+	}
+	if value != "" && !containsString(choices, value) {
+		choices = append([]string{value}, choices...)
+	}
+	view.Kind = "select"
+	for _, choice := range choices {
+		label := modelChoiceLabel(key, choice)
+		if value != "" && choice == value && !containsString(f.Choices, value) {
+			label = "Current: " + label
+		}
+		view.Options = append(view.Options, modelsOption{
+			Value: choice, Label: label, Selected: choice == value,
+		})
+	}
+	return view
+}
+
+func modelFieldsFor(kind string, snap *settingsSnapshot) []modelsFieldView {
+	if snap == nil {
+		return nil
+	}
+	fields := snapshotFieldMap(snap)
+	wanted := modelSettingKeys[kind]
+	out := make([]modelsFieldView, 0, len(wanted))
+	for _, key := range wanted {
+		f, ok := fields[key]
+		if !ok {
 			continue
 		}
-		sections = append(sections, modelsSection{
-			Name: group.Name, Hint: group.Hint, Fields: byGroup[group.ID],
-		})
-		delete(byGroup, group.ID)
-	}
-	if len(byGroup) > 0 {
-		var rest []modelsFieldView
-		for _, fields := range byGroup {
-			rest = append(rest, fields...)
+		role := modelRoles[kind][key]
+		label := role.Label
+		if label == "" {
+			label = f.Label
 		}
-		sections = append(sections, modelsSection{Name: "Other models", Fields: rest})
+		out = append(out, modelFieldView(key, label, role.Group, f))
 	}
-	return sections
+	return out
+}
+
+func setFieldsDisabled(fields []modelsFieldView, disabled bool) []modelsFieldView {
+	for i := range fields {
+		fields[i].Disabled = disabled
+	}
+	return fields
+}
+
+func fieldsByKey(fields []modelsFieldView) map[string]modelsFieldView {
+	out := make(map[string]modelsFieldView, len(fields))
+	for _, f := range fields {
+		out[f.Key] = f
+	}
+	return out
+}
+
+func fieldsForKeys(fields map[string]modelsFieldView, keys []string, disabled bool) []modelsFieldView {
+	out := make([]modelsFieldView, 0, len(keys))
+	for _, key := range keys {
+		if f, ok := fields[key]; ok {
+			f.Disabled = disabled
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 func containsString(values []string, want string) bool {
@@ -280,188 +349,430 @@ func containsString(values []string, want string) bool {
 	return false
 }
 
-func (s *Server) modelProjects(r *http.Request) []store.ProjectView {
+func reportedHostAddress(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := urlpkg.ParseRequestURI(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		(u.Path != "" && u.Path != "/") {
+		return ""
+	}
+	return strings.TrimRight(raw, "/")
+}
+
+func hostStateReady(v any) bool {
+	switch strings.ToLower(strings.TrimSpace(fmt.Sprint(v))) {
+	case "ready", "available", "ok", "true":
+		return true
+	default:
+		return false
+	}
+}
+
+func hostReportSupports(p store.ProjectView) map[string]bool {
+	supports := map[string]bool{"detector": true, "faces": true, "lpr": true}
+	if p.Report == nil {
+		return supports
+	}
+	for _, st := range p.Report.States {
+		switch strings.ToLower(st.Key) {
+		case "face", "faces":
+			supports["faces"] = hostStateReady(st.Value)
+		case "lpr":
+			supports["lpr"] = hostStateReady(st.Value)
+		}
+	}
+	return supports
+}
+
+func (s *Server) registeredInferenceHosts(r *http.Request) []modelHostView {
 	projects := s.accessibleProjects(r, s.visibleDeploymentProjects(s.cfg.Store.Snapshot()))
-	out := make([]store.ProjectView, 0)
+	hosts := make([]modelHostView, 0)
 	for _, p := range projects {
-		if len(modelSettingKeys[projectKind(p)]) == 0 {
+		if projectKind(p) != "diy-inference" || s.integrationDisabled("diy-inference") {
 			continue
 		}
-		out = append(out, p)
+		h := modelHostView{
+			ProjectID: p.ID, Name: p.Name,
+			Supports: hostReportSupports(p),
+		}
+		if p.Report != nil {
+			h.Address = reportedHostAddress(p.Report.Instance.Address)
+			if p.Report.Instance.Health != "" {
+				h.Detail = "health " + p.Report.Instance.Health
+			}
+		}
+		if h.Address == "" {
+			h.Disabled = true
+			h.Detail = "no reported address"
+		}
+		hosts = append(hosts, h)
+	}
+	sort.Slice(hosts, func(i, j int) bool {
+		if hosts[i].Name != hosts[j].Name {
+			return hosts[i].Name < hosts[j].Name
+		}
+		return hosts[i].ProjectID < hosts[j].ProjectID
+	})
+	return hosts
+}
+
+func hostsForFeature(hosts []modelHostView, feature, current string) ([]modelHostView, bool) {
+	out := make([]modelHostView, 0, len(hosts))
+	matched := false
+	for _, h := range hosts {
+		if feature == "faces" && !h.Supports["faces"] {
+			continue
+		}
+		if feature == "lpr" && !h.Supports["lpr"] {
+			continue
+		}
+		h.Selected = h.Address != "" && current != "" && h.Address == current
+		if h.Selected {
+			matched = true
+		}
+		out = append(out, h)
+	}
+	return out, matched
+}
+
+func modelControlKeys(kind string) map[string]bool {
+	out := make(map[string]bool)
+	for _, key := range modelSettingKeys[kind] {
+		out[key] = true
+	}
+	for _, spec := range modelFeatureSpecs[kind] {
+		for _, key := range []string{spec.ModeKey, spec.URLKey, spec.FallbackKey, spec.TokenKey} {
+			if key != "" {
+				out[key] = true
+			}
+		}
 	}
 	return out
 }
 
-func (s *Server) modelsPageData(w http.ResponseWriter, r *http.Request, notice, errMsg string) modelsPage {
-	base := s.newBase(w, r, "Models", "Choose the models each daemon loads.", "models")
-	principal, _ := s.principal(r)
-	data := modelsPage{baseData: base, Notice: notice, Error: errMsg}
-	for _, project := range s.modelProjects(r) {
-		kind := projectKind(project)
-		card := modelsCard{
-			Project:   project,
-			KindLabel: modelKindLabel(kind),
-			Note:      modelKindNote(kind),
-		}
-		level, _ := projectGrant(project, principal)
-		card.CanEdit = accessRank(level) >= accessRank(store.AccessEdit)
-		if card.CanEdit {
-			data.CanRefresh = true
-		}
-		snap, cmd := s.latestDeviceSettings(project)
-		if snap != nil {
-			card.Snapshot = true
-			card.Target = snap.Target
-			card.Fields = modelFieldsFor(kind, snap)
-			card.Sections = modelSections(kind, card.Fields)
-			if cmd != nil && cmd.CompletedAt != nil {
-				card.LastRefreshed = cmd.CompletedAt.Format("2006-01-02 15:04:05")
+func (s *Server) modelsEditor(r *http.Request, project store.ProjectView, kind string,
+	canEdit bool, returnTo, csrf string) *modelEditorView {
+	if len(modelSettingKeys[kind]) == 0 {
+		return nil
+	}
+	editor := &modelEditorView{
+		ProjectID: project.ID, CSRF: csrf, Return: returnTo, Kind: kind, CanEdit: canEdit,
+	}
+	snap, _ := s.latestDeviceSettings(project)
+	editor.HasSnapshot = snap != nil
+	newest := s.newestSettingsCommand(project.ID)
+	if newest != nil {
+		switch newest.Status {
+		case "pending", "delivered":
+			editor.Waiting = true
+			editor.PendingAction = newest.Action
+		case "failed", "expired":
+			if newest.Error != "" {
+				editor.LastError = newest.Error
+			} else {
+				editor.LastError = "The agent did not complete " + newest.Action + "."
 			}
 		}
-		newest := s.newestSettingsCommand(project.ID)
-		if newest != nil {
-			switch newest.Status {
-			case control.StatusPending, control.StatusDelivered:
-				card.Waiting = true
-				data.Waiting = true
-			case control.StatusFailed, control.StatusExpired:
-				if newest.Error != "" {
-					card.LastError = newest.Error
-				} else {
-					card.LastError = "The agent did not complete " + newest.Action + "."
+	}
+	if canEdit {
+		if err := s.checkAction(project, "settings.get"); err != nil {
+			editor.Blocked = err.Error()
+		} else {
+			editor.CanLoad = true
+		}
+		if snap != nil {
+			if err := s.checkAction(project, "settings.set"); err != nil {
+				if editor.Blocked == "" {
+					editor.Blocked = err.Error()
+				}
+			} else {
+				editor.CanApply = true
+			}
+		}
+	}
+	if snap == nil {
+		return editor
+	}
+	fields := snapshotFieldMap(snap)
+	modelFields := modelFieldsFor(kind, snap)
+	switch kind {
+	case "diy-inference":
+		editor.Note = "These are the shared models loaded by this diy-inference deployment. Key and port clients use them when configured with this host."
+		editor.LocalTitle = "Host models"
+		editor.LocalNote = "The detector, face pair, LPR detector and LPR OCR are selected here and applied by restarting this deployment."
+		editor.LocalModels = setFieldsDisabled(modelFields, !canEdit)
+	case "diy-key", "diy-port":
+		editor.Note = "Choose where each shared-capable feature runs. Shared inference uses a registered diy-inference deployment; local uses this deployment's own models. The host's loaded model is managed on that host."
+		byKey := fieldsByKey(modelFields)
+		hosts := s.registeredInferenceHosts(r)
+		for _, spec := range modelFeatureSpecs[kind] {
+			modeField := fields[spec.ModeKey]
+			mode := effectiveSettingValue(modeField)
+			if mode == "" {
+				mode = spec.DefaultMode
+			}
+			source := "local"
+			if containsString(spec.SharedModes, strings.ToLower(mode)) {
+				source = "shared"
+			}
+			currentHost := ""
+			if f, ok := fields[spec.URLKey]; ok {
+				currentHost = effectiveSettingValue(f)
+			}
+			fallback := "wait"
+			if f, ok := fields[spec.FallbackKey]; ok && effectiveSettingValue(f) == "local" {
+				fallback = "local"
+			}
+			feature := modelFeatureView{
+				ID: spec.ID, Name: spec.Name, Help: spec.Help,
+				Source: source, Host: currentHost, Fallback: fallback,
+				ReadOnly: !canEdit,
+			}
+			if spec.LocalFixed != "" {
+				feature.LocalFixed = spec.LocalFixed
+			}
+			feature.LocalFields = fieldsForKeys(byKey, spec.LocalKeys, !canEdit)
+			if spec.TokenKey != "" {
+				feature.TokenKey = spec.TokenKey
+				if tf, ok := fields[spec.TokenKey]; ok {
+					feature.TokenSet = tf.Set || tf.Value != ""
+				}
+			}
+			feature.Hosts, feature.HostRegistered = hostsForFeature(hosts, spec.ID, currentHost)
+			editor.Features = append(editor.Features, feature)
+		}
+		if kind == "diy-key" {
+			editor.LocalTitle = "Key-only models"
+			editor.LocalNote = "These models run in the key and are not served by diy-inference."
+			for _, f := range modelFields {
+				if f.Group == "key" {
+					f.Disabled = !canEdit
+					editor.LocalModels = append(editor.LocalModels, f)
 				}
 			}
 		}
-		produced := newest != nil &&
-			(newest.Action == "settings.get" || newest.Action == "settings.set") &&
-			newest.Result["settings"] != nil
-		if card.CanEdit && !card.Snapshot && !card.Waiting &&
-			(newest == nil || (newest.Status == control.StatusSucceeded && !produced)) {
-			if err := s.checkAction(project, "settings.get"); err != nil {
-				card.LastError = err.Error()
-			} else if _, err := s.cfg.Control.Submit(project.ID, kind, "settings.get", nil, false, requestedBy(r)); err != nil {
-				card.LastError = controlFormError(err)
-			} else {
-				card.Waiting = true
-				data.Waiting = true
+	}
+	return editor
+}
+
+func featureCurrent(spec modelFeatureSpec, fields map[string]settingsField, kind string) (string, string, string, string) {
+	mode := effectiveSettingValue(fields[spec.ModeKey])
+	if mode == "" {
+		mode = spec.DefaultMode
+	}
+	source := "local"
+	if containsString(spec.SharedModes, strings.ToLower(mode)) {
+		source = "shared"
+	}
+	host := effectiveSettingValue(fields[spec.URLKey])
+	fallback := ""
+	if strings.EqualFold(effectiveSettingValue(fields[spec.FallbackKey]), "local") {
+		fallback = "local"
+	}
+	return mode, source, host, fallback
+}
+
+func (s *Server) modelSettingsChanges(r *http.Request, kind string, snap *settingsSnapshot) (map[string]string, string) {
+	if snap == nil {
+		return nil, "Load the model settings before applying changes."
+	}
+	fields := snapshotFieldMap(snap)
+	modelFields := modelFieldsFor(kind, snap)
+	changes := map[string]string{}
+	for _, f := range modelFields {
+		vals, ok := r.PostForm["model_"+f.Key]
+		if !ok || len(vals) == 0 {
+			continue
+		}
+		posted := strings.TrimSpace(vals[0])
+		if posted != f.Value {
+			changes[f.Key] = posted
+		}
+	}
+	if kind == "diy-inference" {
+		if len(changes) == 0 {
+			return nil, ""
+		}
+		return changes, ""
+	}
+	hosts := s.registeredInferenceHosts(r)
+	for _, spec := range modelFeatureSpecs[kind] {
+		curMode, curSource, curHost, curFallback := featureCurrent(spec, fields, kind)
+		source := strings.TrimSpace(r.PostFormValue("source_" + spec.ID))
+		if source == "" {
+			source = curSource
+		}
+		if source != "shared" && source != "local" {
+			return nil, "Choose shared inference or local for " + spec.Name + "."
+		}
+		sourceChanged := source != curSource
+		targetMode := curMode
+		targetHost := curHost
+		targetFallback := curFallback
+		if source == "shared" {
+			host := strings.TrimSpace(r.PostFormValue("host_" + spec.ID))
+			if sourceChanged && host == "" {
+				return nil, "Choose a registered diy-inference host for " + spec.Name + "."
 			}
+			if host != "" && host != curHost {
+				allowed := false
+				for _, h := range hosts {
+					if h.Address == host && !h.Disabled && h.Supports[spec.ID] {
+						allowed = true
+						break
+					}
+				}
+				if !allowed && !(sourceChanged == false && host == curHost) {
+					return nil, "Choose a registered diy-inference host for " + spec.Name + "."
+				}
+				targetHost = host
+				targetMode = "remote"
+			}
+			if sourceChanged {
+				if targetHost == "" {
+					return nil, "Choose a registered diy-inference host for " + spec.Name + "."
+				}
+				allowed := false
+				for _, h := range hosts {
+					if h.Address == targetHost && !h.Disabled && h.Supports[spec.ID] {
+						allowed = true
+						break
+					}
+				}
+				if !allowed {
+					return nil, "Choose a registered diy-inference host for " + spec.Name + "."
+				}
+				targetMode = "remote"
+			}
+			if vals, ok := r.PostForm["fallback_"+spec.ID]; ok && len(vals) > 0 {
+				if strings.TrimSpace(vals[0]) == "local" {
+					targetFallback = "local"
+				} else {
+					targetFallback = ""
+				}
+			}
+		} else if sourceChanged {
+			targetMode = localModeFor(spec, kind, curMode)
 		}
-		data.Cards = append(data.Cards, card)
+		if targetMode != curMode {
+			changes[spec.ModeKey] = targetMode
+		}
+		if targetHost != curHost {
+			changes[spec.URLKey] = targetHost
+		}
+		if targetFallback != curFallback {
+			changes[spec.FallbackKey] = targetFallback
+		}
+		if token := strings.TrimSpace(r.PostFormValue("token_" + spec.ID)); token != "" {
+			changes[spec.TokenKey] = token
+		}
 	}
-	return data
+	if len(changes) == 0 {
+		return nil, ""
+	}
+	return changes, ""
 }
 
-func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
-	notice := ""
-	if q := r.URL.Query().Get("queued"); q != "" {
-		notice = "Queued " + q + ". The agent runs it on its next poll."
+func localModeFor(spec modelFeatureSpec, kind, current string) string {
+	if kind == "diy-port" && spec.ID == "detector" {
+		switch strings.ToLower(current) {
+		case "rknn", "edgetpu", "openvino", "cpu":
+			return current
+		}
+		return "auto"
 	}
-	s.render(w, "models", s.modelsPageData(w, r, notice, ""))
+	return "local"
 }
 
-func (s *Server) queueModelReads(r *http.Request) (int, error) {
-	principal, ok := s.principal(r)
-	if !ok {
-		return 0, nil
-	}
-	queued := 0
-	for _, project := range s.modelProjects(r) {
-		if !canProject(project, principal, store.AccessEdit) {
-			continue
-		}
-		if err := s.checkAction(project, "settings.get"); err != nil {
-			continue
-		}
-		kind := projectKind(project)
-		if _, err := s.cfg.Control.Submit(project.ID, kind, "settings.get", nil, false, requestedBy(r)); err != nil {
-			return queued, err
-		}
-		queued++
-	}
-	return queued, nil
+func redirectModels(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/deployments", http.StatusSeeOther)
 }
 
-func (s *Server) handleModelsForm(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		s.render(w, "models", s.modelsPageData(w, r, "", "Could not read the form."))
+func (s *Server) renderModelError(w http.ResponseWriter, r *http.Request, project store.ProjectView, back, message string) {
+	if back == "device" {
+		s.render(w, "device_settings", s.deviceSettingsPageData(w, r, project, "", message))
 		return
 	}
+	s.render(w, "deployment", s.deploymentPageData(w, r, project, "", message))
+}
+
+func modelBack(r *http.Request, project store.ProjectView) (string, string) {
+	if r.PostFormValue("return") == "device" {
+		return "device", "/device-settings/" + project.ID
+	}
+	return "deployment", "/deployments/" + project.ID
+}
+
+func (s *Server) handleDeploymentModelsForm(w http.ResponseWriter, r *http.Request) {
+	project, ok := s.cfg.Store.Get(r.PathValue("id"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if isHostProject(project) {
+		http.NotFound(w, r)
+		return
+	}
+	kind := projectKind(project)
+	if len(modelSettingKeys[kind]) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.render(w, "deployment", s.deploymentPageData(w, r, project, "", "Could not read the model form."))
+		return
+	}
+	back, target := modelBack(r, project)
 	switch r.PostFormValue("op") {
 	case "refresh":
-		principal, ok := s.principal(r)
-		editable := 0
-		if ok {
-			for _, project := range s.modelProjects(r) {
-				if canProject(project, principal, store.AccessEdit) {
-					editable++
-				}
-			}
-		}
-		if editable == 0 {
-			http.Error(w, "edit access required", http.StatusForbidden)
+		if err := s.checkAction(project, "settings.get"); err != nil {
+			s.renderModelError(w, r, project, back, err.Error())
 			return
 		}
-		n, err := s.queueModelReads(r)
-		if err != nil {
-			s.render(w, "models", s.modelsPageData(w, r, "", controlFormError(err)))
+		if _, err := s.cfg.Control.Submit(project.ID, kind, "settings.get", nil, false, requestedBy(r)); err != nil {
+			s.renderModelError(w, r, project, back, controlFormError(err))
 			return
 		}
-		if n == 0 {
-			s.render(w, "models", s.modelsPageData(w, r, "",
-				"No editable deployment supports reading model settings."))
-			return
-		}
-		http.Redirect(w, r, "/models?queued=settings.get", http.StatusSeeOther)
+		http.Redirect(w, r, target+"?queued=settings.get", http.StatusSeeOther)
 	case "apply":
-		project, ok := s.cfg.Store.Get(r.PostFormValue("project_id"))
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		principal, ok := s.principal(r)
-		if !ok || isHostProject(project) ||
-			s.integrationDisabled(projectKind(project)) ||
-			!canProject(project, principal, store.AccessEdit) {
-			http.NotFound(w, r)
-			return
-		}
-		kind := projectKind(project)
-		if len(modelSettingKeys[kind]) == 0 {
-			s.render(w, "models", s.modelsPageData(w, r, "", "This deployment has no model settings."))
+		snap, _ := s.latestDeviceSettings(project)
+		if snap == nil {
+			s.renderModelError(w, r, project, back, "Load the model settings before applying changes.")
 			return
 		}
 		if err := s.checkAction(project, "settings.set"); err != nil {
-			s.render(w, "models", s.modelsPageData(w, r, "", err.Error()))
+			s.renderModelError(w, r, project, back, err.Error())
 			return
 		}
-		snap, _ := s.latestDeviceSettings(project)
-		if snap == nil {
-			s.render(w, "models", s.modelsPageData(w, r, "", "Reload the model settings before applying changes."))
+		values, msg := s.modelSettingsChanges(r, kind, snap)
+		if msg != "" {
+			s.renderModelError(w, r, project, back, msg)
 			return
-		}
-		values := map[string]string{}
-		for _, field := range modelFieldsFor(kind, snap) {
-			posted := strings.TrimSpace(r.PostFormValue("model_" + field.Key))
-			if posted != field.Value {
-				values[field.Key] = posted
-			}
 		}
 		if len(values) == 0 {
-			s.render(w, "models", s.modelsPageData(w, r, "Nothing changed.", ""))
+			if back == "device" {
+				s.render(w, "device_settings", s.deviceSettingsPageData(w, r, project, "Nothing changed.", ""))
+			} else {
+				s.render(w, "deployment", s.deploymentPageData(w, r, project, "Nothing changed.", ""))
+			}
 			return
 		}
 		encoded, err := json.Marshal(values)
 		if err != nil {
-			s.render(w, "models", s.modelsPageData(w, r, "", "Could not encode the model selections."))
+			s.renderModelError(w, r, project, back, "Could not encode the model settings.")
 			return
 		}
 		params := map[string]any{"values": string(encoded), "restart": true}
 		if _, err := s.cfg.Control.Submit(project.ID, kind, "settings.set", params, false, requestedBy(r)); err != nil {
-			s.render(w, "models", s.modelsPageData(w, r, "", controlFormError(err)))
+			s.renderModelError(w, r, project, back, controlFormError(err))
 			return
 		}
-		http.Redirect(w, r, "/models?queued=settings.set", http.StatusSeeOther)
+		http.Redirect(w, r, target+"?queued=settings.set", http.StatusSeeOther)
 	default:
-		s.render(w, "models", s.modelsPageData(w, r, "", "Unknown model operation."))
+		s.renderModelError(w, r, project, back, "Unknown model operation.")
 	}
 }

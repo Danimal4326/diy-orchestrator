@@ -16,6 +16,31 @@
     }, ms);
   }
 
+  function initModelSource() {
+    document.querySelectorAll('[data-model-feature]').forEach(function (feature) {
+      var source = feature.querySelector('[data-model-source]');
+      var fallback = feature.querySelector('[data-model-fallback]');
+      var shared = feature.querySelector('[data-model-shared]');
+      var local = feature.querySelector('[data-model-local]');
+      if (!source) return;
+      function sync() {
+        var sharedOn = source.value === 'shared';
+        if (shared) shared.hidden = !sharedOn;
+        var fallbackLocal = fallback && fallback.value === 'local';
+        if (local) local.hidden = sharedOn && !fallbackLocal;
+      }
+      if (!source.dataset.modelBound) {
+        source.dataset.modelBound = '1';
+        source.addEventListener('change', sync);
+      }
+      if (fallback && !fallback.dataset.modelBound) {
+        fallback.dataset.modelBound = '1';
+        fallback.addEventListener('change', sync);
+      }
+      sync();
+    });
+  }
+
   function initTheme() {
     var btn = document.getElementById('theme-toggle');
     if (!btn || btn.dataset.bound) return;
@@ -305,6 +330,7 @@
 
   function initPage() {
     initAutoRefresh();
+    initModelSource();
     initTheme();
     initAccent();
     initConfirm();

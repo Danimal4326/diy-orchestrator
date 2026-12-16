@@ -134,6 +134,7 @@ type deviceSettingsPage struct {
 	Error         string
 
 	CanEdit       bool
+	Models        *modelEditorView
 	Model         string
 	ModelOptions  []string
 	ModelBlocked  string
@@ -313,10 +314,11 @@ func settingsSystemViews(snap *settingsSnapshot) []settingsFieldView {
 
 // settingsFormFields returns every editable field, including the module enable
 // controls, in the order the page renders them.
-func settingsFormFields(snap *settingsSnapshot) []settingsField {
+func settingsFormFields(snap *settingsSnapshot, skip map[string]bool) []settingsField {
 	fields := make([]settingsField, 0, len(snap.System)+len(snap.Modules)*4)
+	keep := func(key string) bool { return key != "" && !skip[key] }
 	for _, m := range snap.Modules {
-		if m.Enable.Key != "" {
+		if keep(m.Enable.Key) {
 			f := settingsField{
 				Key:     m.Enable.Key,
 				Kind:    m.Enable.Kind,
@@ -335,17 +337,62 @@ func settingsFormFields(snap *settingsSnapshot) []settingsField {
 			}
 			fields = append(fields, f)
 		}
-		fields = append(fields, m.Settings...)
+		for _, f := range m.Settings {
+			if !skip[f.Key] {
+				fields = append(fields, f)
+			}
+		}
 	}
-	fields = append(fields, snap.System...)
+	for _, f := range snap.System {
+		if !skip[f.Key] {
+			fields = append(fields, f)
+		}
+	}
 	return fields
+}
+
+func filterModuleViews(views []settingsModuleView, skip map[string]bool) []settingsModuleView {
+	out := views[:0]
+	for _, view := range views {
+		if view.Enable != nil && skip[view.Enable.Key] {
+			view.Enable = nil
+		}
+		fields := view.Fields[:0]
+		for _, f := range view.Fields {
+			if !skip[f.Key] {
+				fields = append(fields, f)
+			}
+		}
+		view.Fields = fields
+		advanced := view.Advanced[:0]
+		for _, f := range view.Advanced {
+			if !skip[f.Key] {
+				advanced = append(advanced, f)
+			}
+		}
+		view.Advanced = advanced
+		if view.Enable != nil || len(view.Fields) > 0 || len(view.Advanced) > 0 || view.BuildNote != "" {
+			out = append(out, view)
+		}
+	}
+	return out
+}
+
+func filterSystemViews(views []settingsFieldView, skip map[string]bool) []settingsFieldView {
+	out := views[:0]
+	for _, view := range views {
+		if !skip[view.Key] {
+			out = append(out, view)
+		}
+	}
+	return out
 }
 
 // submittedSettings returns only the keys the operator changed. A blank secret
 // keeps the stored value; an unchecked boolean is an explicit off.
-func submittedSettings(r *http.Request, snap *settingsSnapshot) map[string]string {
+func submittedSettings(r *http.Request, snap *settingsSnapshot, skip map[string]bool) map[string]string {
 	values := make(map[string]string)
-	for _, f := range settingsFormFields(snap) {
+	for _, f := range settingsFormFields(snap, skip) {
 		name := "set_" + f.Key
 		if f.Kind == "bool" {
 			on := strings.TrimSpace(r.PostFormValue(name)) != ""
@@ -432,12 +479,14 @@ func (s *Server) deviceSettingsPageData(w http.ResponseWriter, r *http.Request, 
 	}
 	if snap != nil {
 		data.Target = snap.Target
-		data.Modules = settingsModuleViews(snap)
-		data.System = settingsSystemViews(snap)
+		skip := modelControlKeys(kind)
+		data.Modules = filterModuleViews(settingsModuleViews(snap), skip)
+		data.System = filterSystemViews(settingsSystemViews(snap), skip)
 		if cmd != nil && cmd.CompletedAt != nil {
 			data.LastRefreshed = cmd.CompletedAt.Format("2006-01-02 15:04:05")
 		}
 	}
+	data.Models = s.modelsEditor(r, project, kind, data.CanEdit, "device", base.CSRF)
 	if !data.CanEdit {
 		for i := range data.System {
 			data.System[i].ReadOnly = true
@@ -561,7 +610,7 @@ func (s *Server) handleDeviceSettingsForm(w http.ResponseWriter, r *http.Request
 			s.render(w, "device_settings", s.deviceSettingsPageData(w, r, project, "", "Load the settings before applying changes."))
 			return
 		}
-		values := submittedSettings(r, snap)
+		values := submittedSettings(r, snap, modelControlKeys(kind))
 		restart := strings.TrimSpace(r.PostFormValue("restart")) != ""
 		if len(values) == 0 {
 			if restart {

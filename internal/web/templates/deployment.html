@@ -6,7 +6,7 @@
   {{template "sidebar" .}}
   <main>
     {{template "topbar" .}}
-    <div class="content">
+    <div class="content"{{if and .Models .Models.Waiting}} data-auto-refresh="2000"{{end}}>
       {{if .Notice}}<div class="alert ok">{{.Notice}}</div>{{end}}
       {{if .Error}}<div class="alert bad">{{.Error}}</div>{{end}}
       {{with .Outage}}<div class="alert warn"><strong>Last report outage:</strong> {{.Start}} to {{.End}} ({{.Duration}}, {{.Failures}} failed reports).{{if .LastError}} Last error: <code>{{.LastError}}</code>.{{end}}{{if .Restarted}} The agent restarted during the outage.{{end}}</div>{{end}}
@@ -73,6 +73,8 @@
         {{if not .HasCaps}}<div class="alert warn">This agent has not advertised any control capabilities. Update it to report them before queueing commands.</div>{{end}}
         {{if eq .ControlKeys 0}}<div class="alert warn">No active control key. Issue one under Access keys below.</div>{{end}}
       </section>
+
+      {{if .Models}}{{template "model_editor" .Models}}{{end}}
 
       {{with .Inference}}
       <div class="section-head"><h2>{{.Title}}</h2><span class="hint">{{.Sub}}</span></div>

@@ -11,7 +11,7 @@
     {{if .Waiting}}
     <p class="hint">Waiting for the agent to return its model settings. This page refreshes every 2 seconds.</p>
     {{else}}
-    <p class="hint">No model settings loaded yet. Load them to choose shared inference hosts or local models.</p>
+    <p class="hint">{{if eq .Kind "diy-inference"}}No model settings loaded yet. Load them to choose the host's shared models.{{else}}No model settings loaded yet. Load them to choose shared inference hosts or local models.{{end}}</p>
     {{if .CanLoad}}
     <form method="post" action="/deployments/{{.ProjectID}}/models" class="inline-form">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -40,7 +40,7 @@
       <button class="btn warn" type="submit">Apply and restart</button>
     </div>
     {{else}}
-    <p class="hint">View only. Model changes require edit access and settings.set.</p>
+    <p class="hint">{{.ReadOnlyReason}}</p>
     {{end}}
   </form>
   {{end}}
@@ -48,7 +48,7 @@
 {{end}}{{end}}
 
 {{define "model_feature"}}
-<div class="model-feature" data-model-feature>
+<div class="model-feature" data-model-feature data-model-readonly="{{if .ReadOnly}}true{{else}}false{{end}}">
   <h3>{{.Name}}</h3>
   <p class="hint">{{.Help}}</p>
   <div class="settings-form-grid">

@@ -32,6 +32,7 @@ type settingsField struct {
 	Max         *float64 `json:"max"`
 	Secret      bool     `json:"secret"`
 	Advanced    bool     `json:"advanced"`
+	LocalOnly   bool     `json:"local_only"`
 	Placeholder string   `json:"placeholder"`
 	Unit        string   `json:"unit"`
 	Value       string   `json:"value"`
@@ -41,13 +42,14 @@ type settingsField struct {
 }
 
 type settingsEnable struct {
-	Control string   `json:"control"`
-	Key     string   `json:"key"`
-	Kind    string   `json:"kind"`
-	Label   string   `json:"label"`
-	Choices []string `json:"choices"`
-	Default string   `json:"default"`
-	Value   string   `json:"value"`
+	Control   string   `json:"control"`
+	Key       string   `json:"key"`
+	Kind      string   `json:"kind"`
+	Label     string   `json:"label"`
+	Choices   []string `json:"choices"`
+	Default   string   `json:"default"`
+	Value     string   `json:"value"`
+	LocalOnly bool     `json:"local_only"`
 }
 
 type settingsModule struct {
@@ -134,6 +136,9 @@ type deviceSettingsPage struct {
 	Error         string
 
 	CanEdit       bool
+	CanRefresh    bool
+	CanSave       bool
+	CanRestart    bool
 	Models        *modelEditorView
 	Model         string
 	ModelOptions  []string
@@ -378,6 +383,37 @@ func filterModuleViews(views []settingsModuleView, skip map[string]bool) []setti
 	return out
 }
 
+func localOnlyControlKeys(snap *settingsSnapshot) map[string]bool {
+	out := make(map[string]bool)
+	if snap == nil {
+		return out
+	}
+	for _, m := range snap.Modules {
+		if m.Enable.LocalOnly && m.Enable.Key != "" {
+			out[m.Enable.Key] = true
+		}
+		for _, f := range m.Settings {
+			if f.LocalOnly {
+				out[f.Key] = true
+			}
+		}
+	}
+	for _, f := range snap.System {
+		if f.LocalOnly {
+			out[f.Key] = true
+		}
+	}
+	return out
+}
+
+func deviceControlSkip(kind string, snap *settingsSnapshot) map[string]bool {
+	skip := modelControlKeys(kind)
+	for key := range localOnlyControlKeys(snap) {
+		skip[key] = true
+	}
+	return skip
+}
+
 func filterSystemViews(views []settingsFieldView, skip map[string]bool) []settingsFieldView {
 	out := views[:0]
 	for _, view := range views {
@@ -467,6 +503,7 @@ func (s *Server) deviceSettingsPageData(w http.ResponseWriter, r *http.Request, 
 	snap, cmd := s.latestDeviceSettings(project)
 	principal, _ := s.principal(r)
 	level, _ := projectGrant(project, principal)
+	canEdit := accessRank(level) >= accessRank(store.AccessEdit)
 	data := deviceSettingsPage{
 		baseData:    base,
 		Project:     project,
@@ -475,11 +512,14 @@ func (s *Server) deviceSettingsPageData(w http.ResponseWriter, r *http.Request, 
 		Notice:      notice,
 		Error:       errMsg,
 		HasSnapshot: snap != nil,
-		CanEdit:     accessRank(level) >= accessRank(store.AccessEdit),
+		CanEdit:     canEdit,
+		CanRefresh:  canEdit && s.checkAction(project, "settings.get") == nil,
+		CanSave:     canEdit && s.checkAction(project, "settings.set") == nil,
+		CanRestart:  canEdit && s.checkAction(project, "settings.restart") == nil,
 	}
 	if snap != nil {
 		data.Target = snap.Target
-		skip := modelControlKeys(kind)
+		skip := deviceControlSkip(kind, snap)
 		data.Modules = filterModuleViews(settingsModuleViews(snap), skip)
 		data.System = filterSystemViews(settingsSystemViews(snap), skip)
 		if cmd != nil && cmd.CompletedAt != nil {
@@ -487,7 +527,7 @@ func (s *Server) deviceSettingsPageData(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	data.Models = s.modelsEditor(r, project, kind, data.CanEdit, "device", base.CSRF)
-	if !data.CanEdit {
+	if !data.CanEdit || !data.CanSave {
 		for i := range data.System {
 			data.System[i].ReadOnly = true
 		}
@@ -582,6 +622,11 @@ func (s *Server) handleDeviceSettingsForm(w http.ResponseWriter, r *http.Request
 		return
 	}
 	redirect := "/device-settings/" + project.ID
+	if newest := s.newestSettingsCommand(project.ID); newest != nil &&
+		(newest.Status == control.StatusPending || newest.Status == control.StatusDelivered) {
+		s.render(w, "device_settings", s.deviceSettingsPageData(w, r, project, "", "Wait for the pending settings command."))
+		return
+	}
 
 	switch r.PostFormValue("op") {
 	case "refresh":
@@ -610,7 +655,11 @@ func (s *Server) handleDeviceSettingsForm(w http.ResponseWriter, r *http.Request
 			s.render(w, "device_settings", s.deviceSettingsPageData(w, r, project, "", "Load the settings before applying changes."))
 			return
 		}
-		values := submittedSettings(r, snap, modelControlKeys(kind))
+		if !snap.Target.EnvWritable {
+			s.render(w, "device_settings", s.deviceSettingsPageData(w, r, project, "", "The settings file is not writable by the agent."))
+			return
+		}
+		values := submittedSettings(r, snap, deviceControlSkip(kind, snap))
 		restart := strings.TrimSpace(r.PostFormValue("restart")) != ""
 		if len(values) == 0 {
 			if restart {

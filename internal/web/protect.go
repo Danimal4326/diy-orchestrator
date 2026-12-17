@@ -124,6 +124,9 @@ func (s *Server) protectNames(project store.ProjectView) (map[string]string, pro
 // fetchProtect updates the cache. A fetch failure keeps the last good names
 // and records the error for the deployment page.
 func (s *Server) fetchProtect(project store.ProjectView, settings store.ProtectSettings, console string) (map[string]string, string) {
+	if err := validateProtectHost(console); err != nil {
+		return nil, "Protect API: " + err.Error()
+	}
 	names, err := s.cfg.ProtectCameraNames(console, settings.APIKey, settings.Insecure)
 	entry := protectCacheEntry{names: names, fetched: s.now()}
 	s.protectMu.Lock()
@@ -240,12 +243,30 @@ func validateProtectHost(value string) error {
 	} else if strings.HasPrefix(value, "[") && strings.HasSuffix(value, "]") {
 		host = strings.TrimSuffix(strings.TrimPrefix(value, "["), "]")
 	}
-	if strings.EqualFold(host, "localhost") {
+	host = strings.TrimSuffix(host, ".")
+	if host == "" || strings.HasSuffix(host, ".") || strings.ContainsAny(host, "[]") {
+		return fmt.Errorf("protect console host is invalid")
+	}
+	lower := strings.ToLower(host)
+	if lower == "localhost" || lower == "localhost.localdomain" ||
+		lower == "ip6-localhost" || lower == "ip6-loopback" ||
+		strings.HasSuffix(lower, ".localhost") {
 		return fmt.Errorf("protect console must not be loopback")
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		if ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 			return fmt.Errorf("protect console address is not routable")
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+	defer cancel()
+	if addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host); err == nil {
+		for _, addr := range addrs {
+			ip := addr.IP
+			if ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+				return fmt.Errorf("protect console address is not routable")
+			}
 		}
 	}
 	return nil

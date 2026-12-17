@@ -146,7 +146,7 @@ var modelFeatureSpecs = map[string][]modelFeatureSpec{
 			Help:    "Shared inference uses the host's detector. Local uses the port's detector model.",
 			ModeKey: "AIPORT_DETECTOR", URLKey: "AIPORT_MODELD_URL",
 			FallbackKey: "AIPORT_MODELD_FALLBACK", TokenKey: "AIPORT_MODELD_TOKEN",
-			DefaultMode: "auto", SharedModes: []string{"remote"},
+			DefaultMode: "auto", SharedModes: []string{"auto", "shared", "remote"},
 			LocalKeys: []string{"AIPORT_MODEL_PATH"},
 		},
 		{
@@ -185,23 +185,24 @@ type modelFeatureView struct {
 }
 
 type modelEditorView struct {
-	ProjectID     string
-	CSRF          string
-	Return        string
-	Kind          string
-	Note          string
-	Features      []modelFeatureView
-	LocalTitle    string
-	LocalNote     string
-	LocalModels   []modelsFieldView
-	HasSnapshot   bool
-	Waiting       bool
-	PendingAction string
-	LastError     string
-	Blocked       string
-	CanEdit       bool
-	CanLoad       bool
-	CanApply      bool
+	ProjectID      string
+	CSRF           string
+	Return         string
+	Kind           string
+	Note           string
+	Features       []modelFeatureView
+	LocalTitle     string
+	LocalNote      string
+	LocalModels    []modelsFieldView
+	HasSnapshot    bool
+	Waiting        bool
+	PendingAction  string
+	LastError      string
+	Blocked        string
+	ReadOnlyReason string
+	CanEdit        bool
+	CanLoad        bool
+	CanApply       bool
 }
 
 func snapshotFieldMap(snap *settingsSnapshot) map[string]settingsField {
@@ -405,7 +406,11 @@ func (s *Server) registeredInferenceHosts(r *http.Request) []modelHostView {
 				h.Detail = "health " + p.Report.Instance.Health
 			}
 		}
-		if h.Address == "" {
+		stale := p.LastReportAt != nil && s.now().Sub(*p.LastReportAt) > s.cfg.StaleAfter
+		if stale {
+			h.Disabled = true
+			h.Detail = "report stale"
+		} else if h.Address == "" {
 			h.Disabled = true
 			h.Detail = "no reported address"
 		}
@@ -478,7 +483,7 @@ func (s *Server) modelsEditor(r *http.Request, project store.ProjectView, kind s
 			}
 		}
 	}
-	if canEdit {
+	if canEdit && !editor.Waiting {
 		if err := s.checkAction(project, "settings.get"); err != nil {
 			editor.Blocked = err.Error()
 		} else {
@@ -489,6 +494,8 @@ func (s *Server) modelsEditor(r *http.Request, project store.ProjectView, kind s
 				if editor.Blocked == "" {
 					editor.Blocked = err.Error()
 				}
+			} else if !snap.Target.EnvWritable {
+				editor.ReadOnlyReason = "Applying is disabled because the settings file is not writable by the agent."
 			} else {
 				editor.CanApply = true
 			}
@@ -497,6 +504,19 @@ func (s *Server) modelsEditor(r *http.Request, project store.ProjectView, kind s
 	if snap == nil {
 		return editor
 	}
+	if !editor.CanApply && editor.ReadOnlyReason == "" {
+		switch {
+		case !canEdit:
+			editor.ReadOnlyReason = "View only. Model changes require edit access and settings.set."
+		case editor.Waiting:
+			editor.ReadOnlyReason = "Waiting for the pending settings command before editing."
+		case editor.Blocked != "":
+			editor.ReadOnlyReason = "Model changes are unavailable: " + editor.Blocked
+		default:
+			editor.ReadOnlyReason = "View only. Model changes require edit access and settings.set."
+		}
+	}
+	readOnly := !editor.CanApply
 	fields := snapshotFieldMap(snap)
 	modelFields := modelFieldsFor(kind, snap)
 	switch kind {
@@ -504,7 +524,7 @@ func (s *Server) modelsEditor(r *http.Request, project store.ProjectView, kind s
 		editor.Note = "These are the shared models loaded by this diy-inference deployment. Key and port clients use them when configured with this host."
 		editor.LocalTitle = "Host models"
 		editor.LocalNote = "The detector, face pair, LPR detector and LPR OCR are selected here and applied by restarting this deployment."
-		editor.LocalModels = setFieldsDisabled(modelFields, !canEdit)
+		editor.LocalModels = setFieldsDisabled(modelFields, readOnly)
 	case "diy-key", "diy-port":
 		editor.Note = "Choose where each shared-capable feature runs. Shared inference uses a registered diy-inference deployment; local uses this deployment's own models. The host's loaded model is managed on that host."
 		byKey := fieldsByKey(modelFields)
@@ -530,12 +550,12 @@ func (s *Server) modelsEditor(r *http.Request, project store.ProjectView, kind s
 			feature := modelFeatureView{
 				ID: spec.ID, Name: spec.Name, Help: spec.Help,
 				Source: source, Host: currentHost, Fallback: fallback,
-				ReadOnly: !canEdit,
+				ReadOnly: readOnly,
 			}
 			if spec.LocalFixed != "" {
 				feature.LocalFixed = spec.LocalFixed
 			}
-			feature.LocalFields = fieldsForKeys(byKey, spec.LocalKeys, !canEdit)
+			feature.LocalFields = fieldsForKeys(byKey, spec.LocalKeys, readOnly)
 			if spec.TokenKey != "" {
 				feature.TokenKey = spec.TokenKey
 				if tf, ok := fields[spec.TokenKey]; ok {
@@ -550,7 +570,7 @@ func (s *Server) modelsEditor(r *http.Request, project store.ProjectView, kind s
 			editor.LocalNote = "These models run in the key and are not served by diy-inference."
 			for _, f := range modelFields {
 				if f.Group == "key" {
-					f.Disabled = !canEdit
+					f.Disabled = readOnly
 					editor.LocalModels = append(editor.LocalModels, f)
 				}
 			}
@@ -583,10 +603,10 @@ func (s *Server) modelSettingsChanges(r *http.Request, kind string, snap *settin
 	fields := snapshotFieldMap(snap)
 	modelFields := modelFieldsFor(kind, snap)
 	changes := map[string]string{}
-	for _, f := range modelFields {
+	addModelChange := func(f modelsFieldView) {
 		vals, ok := r.PostForm["model_"+f.Key]
 		if !ok || len(vals) == 0 {
-			continue
+			return
 		}
 		posted := strings.TrimSpace(vals[0])
 		if posted != f.Value {
@@ -594,10 +614,24 @@ func (s *Server) modelSettingsChanges(r *http.Request, kind string, snap *settin
 		}
 	}
 	if kind == "diy-inference" {
+		for _, f := range modelFields {
+			addModelChange(f)
+		}
 		if len(changes) == 0 {
 			return nil, ""
 		}
 		return changes, ""
+	}
+	featureLocal := make(map[string]bool)
+	for _, spec := range modelFeatureSpecs[kind] {
+		for _, key := range spec.LocalKeys {
+			featureLocal[key] = true
+		}
+	}
+	for _, f := range modelFields {
+		if !featureLocal[f.Key] {
+			addModelChange(f)
+		}
 	}
 	hosts := s.registeredInferenceHosts(r)
 	for _, spec := range modelFeatureSpecs[kind] {
@@ -655,6 +689,9 @@ func (s *Server) modelSettingsChanges(r *http.Request, kind string, snap *settin
 					targetFallback = ""
 				}
 			}
+			if token := strings.TrimSpace(r.PostFormValue("token_" + spec.ID)); token != "" {
+				changes[spec.TokenKey] = token
+			}
 		} else if sourceChanged {
 			targetMode = localModeFor(spec, kind, curMode)
 		}
@@ -667,8 +704,12 @@ func (s *Server) modelSettingsChanges(r *http.Request, kind string, snap *settin
 		if targetFallback != curFallback {
 			changes[spec.FallbackKey] = targetFallback
 		}
-		if token := strings.TrimSpace(r.PostFormValue("token_" + spec.ID)); token != "" {
-			changes[spec.TokenKey] = token
+		if source == "local" || targetFallback == "local" {
+			for _, f := range modelFields {
+				if containsString(spec.LocalKeys, f.Key) {
+					addModelChange(f)
+				}
+			}
 		}
 	}
 	if len(changes) == 0 {
@@ -683,7 +724,7 @@ func localModeFor(spec modelFeatureSpec, kind, current string) string {
 		case "rknn", "edgetpu", "openvino", "cpu":
 			return current
 		}
-		return "auto"
+		return "local"
 	}
 	return "local"
 }
@@ -729,6 +770,11 @@ func (s *Server) handleDeploymentModelsForm(w http.ResponseWriter, r *http.Reque
 	back, target := modelBack(r, project)
 	switch r.PostFormValue("op") {
 	case "refresh":
+		if newest := s.newestSettingsCommand(project.ID); newest != nil &&
+			(newest.Status == "pending" || newest.Status == "delivered") {
+			s.renderModelError(w, r, project, back, "Wait for the pending settings command before reloading models.")
+			return
+		}
 		if err := s.checkAction(project, "settings.get"); err != nil {
 			s.renderModelError(w, r, project, back, err.Error())
 			return
@@ -739,9 +785,18 @@ func (s *Server) handleDeploymentModelsForm(w http.ResponseWriter, r *http.Reque
 		}
 		http.Redirect(w, r, target+"?queued=settings.get", http.StatusSeeOther)
 	case "apply":
+		if newest := s.newestSettingsCommand(project.ID); newest != nil &&
+			(newest.Status == "pending" || newest.Status == "delivered") {
+			s.renderModelError(w, r, project, back, "Wait for the pending settings command before editing models.")
+			return
+		}
 		snap, _ := s.latestDeviceSettings(project)
 		if snap == nil {
 			s.renderModelError(w, r, project, back, "Load the model settings before applying changes.")
+			return
+		}
+		if !snap.Target.EnvWritable {
+			s.renderModelError(w, r, project, back, "The settings file is not writable by the agent.")
 			return
 		}
 		if err := s.checkAction(project, "settings.set"); err != nil {

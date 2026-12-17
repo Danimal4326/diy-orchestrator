@@ -634,7 +634,7 @@ pre { background: var(--panel); border: 1px solid var(--line); border-radius: 6p
 .toggle-row:last-child { border-bottom: 0; }
 .toggle-label { flex: 1; font-size: 12px; font-weight: 600; color: var(--ink); }
 .toggle-row .switch { margin-left: auto; }
-.account-meta { margin-top: 10px; font-size: 10px; line-height: 1.5; color: var(--dim); }
+.account-meta { margin-top: 10px; font-size: 10px; line-height: 1.5; color: var(--muted); }
 .group-row { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line-2); }
 .group-row:last-child { border-bottom: 0; }
 .group-row .g-meta { flex: 1; min-width: 0; }

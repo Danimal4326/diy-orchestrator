@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -874,6 +875,38 @@ func TestCommandLongPollReauthenticatesAfterRevocation(t *testing.T) {
 	if len(commands) != 1 || string(commands[0].Status) != "pending" {
 		t.Fatalf("revoked delivery claimed command: %+v", commands)
 	}
+	raw, err := os.ReadFile(testAuditPath(t, srv))
+	if err != nil {
+		t.Fatalf("read audit: %v", err)
+	}
+	if !strings.Contains(string(raw), `"event":"command_unauthorized"`) {
+		t.Fatalf("post-wait revocation was not audited: %s", raw)
+	}
+}
+
+func testAuditPath(t *testing.T, srv *Server) string {
+	t.Helper()
+	return srv.cfg.AuditPath
+}
+
+func TestCommandResultAuthFailureIsAudited(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/commands/cmd_x/result",
+		strings.NewReader(`{"status":"succeeded","result":{}}`))
+	req.Header.Set("Authorization", "Bearer diyo_bad_token")
+	req.Header.Set("Content-Type", "application/json")
+	if rr := serve(srv.Handler(), req); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("result auth status = %d", rr.Code)
+	}
+	raw, err := os.ReadFile(srv.cfg.AuditPath)
+	if err != nil {
+		t.Fatalf("read audit: %v", err)
+	}
+	if !strings.Contains(string(raw), `"event":"command_unauthorized"`) {
+		t.Fatalf("result auth failure was not audited: %s", raw)
+	}
+	_ = st
 }
 
 func TestCommandLongPollLimitsWaitersPerProject(t *testing.T) {

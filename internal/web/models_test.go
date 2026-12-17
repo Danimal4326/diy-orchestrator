@@ -460,3 +460,209 @@ func TestModelFieldsUseEnableChoices(t *testing.T) {
 		t.Fatalf("enable view = %+v", v)
 	}
 }
+
+func applyModelsForm(t *testing.T, srv *Server, projectID string, form url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	csrf, cookie := csrfPair(t, srv.Handler())
+	form.Set("csrf", csrf)
+	form.Set("op", "apply")
+	req := httptest.NewRequest(http.MethodPost, "/deployments/"+projectID+"/models",
+		strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+	return serve(srv.Handler(), req)
+}
+
+func TestModelsIgnoreHiddenFieldsAndTokenWhenSourceLocal(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	inf, _ := project(t, st, "inference-1", "diy-inference")
+	key, _ := project(t, st, "key-1", "diy-key")
+	recordInferenceHost(t, st, inf, now, "http://192.0.2.50:8092", true, true)
+	recordCaps(t, st, key, "diy-key", now, "settings.get", "settings.set", "settings.restart")
+	installSettingsSnapshot(t, srv, key.ID, "diy-key", keyModelSnapshot())
+	form := url.Values{
+		"source_detector": {"local"}, "host_detector": {"http://192.0.2.50:8092"},
+		"fallback_detector": {"local"}, "token_detector": {"typed-token"},
+		"model_DIYKEY_RAM_MODEL": {"/key/b.onnx"},
+	}
+	rr := applyModelsForm(t, srv, key.ID, form)
+	if rr.Code != http.StatusSeeOther {
+		t.Fatalf("apply status = %d: %s", rr.Code, rr.Body.String())
+	}
+	params := deliveredAction(t, srv, key.ID, "settings.set")
+	var values map[string]string
+	if err := json.Unmarshal([]byte(params["values"].(string)), &values); err != nil {
+		t.Fatal(err)
+	}
+	if values["DIYKEY_RAM_MODEL"] != "/key/b.onnx" {
+		t.Fatalf("local model change missing: %#v", values)
+	}
+	for _, hidden := range []string{"DIYKEY_MODELD_TOKEN", "DIYKEY_MODELD_URL", "DIYKEY_MODELD_FALLBACK"} {
+		if _, ok := values[hidden]; ok {
+			t.Fatalf("local source applied hidden field %s: %#v", hidden, values)
+		}
+	}
+}
+
+func TestModelsIgnoreHiddenLocalFieldsWhenSharedFallbackWaits(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	inf, _ := project(t, st, "inference-1", "diy-inference")
+	key, _ := project(t, st, "key-1", "diy-key")
+	recordInferenceHost(t, st, inf, now, "http://192.0.2.50:8092", true, true)
+	recordCaps(t, st, key, "diy-key", now, "settings.get", "settings.set", "settings.restart")
+	installSettingsSnapshot(t, srv, key.ID, "diy-key", keyModelSnapshot())
+	form := url.Values{
+		"source_detector": {"shared"}, "host_detector": {"http://192.0.2.50:8092"},
+		"fallback_detector": {"wait"}, "model_DIYKEY_RAM_MODEL": {"/key/b.onnx"},
+	}
+	rr := applyModelsForm(t, srv, key.ID, form)
+	if rr.Code != http.StatusSeeOther {
+		t.Fatalf("apply status = %d: %s", rr.Code, rr.Body.String())
+	}
+	params := deliveredAction(t, srv, key.ID, "settings.set")
+	var values map[string]string
+	if err := json.Unmarshal([]byte(params["values"].(string)), &values); err != nil {
+		t.Fatal(err)
+	}
+	if values["DIYKEY_MODELD_MODE"] != "remote" || values["DIYKEY_MODELD_URL"] != "http://192.0.2.50:8092" {
+		t.Fatalf("shared values = %#v", values)
+	}
+	if _, ok := values["DIYKEY_RAM_MODEL"]; ok {
+		t.Fatalf("hidden local model was applied with fallback=wait: %#v", values)
+	}
+}
+
+func TestModelsApplyDisabledWhenEnvNotWritable(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	key, _ := project(t, st, "key-1", "diy-key")
+	recordCaps(t, st, key, "diy-key", now, "settings.get", "settings.set", "settings.restart")
+	snap := keyModelSnapshot()
+	snap["target"].(map[string]any)["env_writable"] = false
+	installSettingsSnapshot(t, srv, key.ID, "diy-key", snap)
+	body := serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/deployments/"+key.ID, nil)).Body.String()
+	if strings.Contains(body, ">Apply and restart<") || !strings.Contains(body, "not writable by the agent") {
+		t.Fatalf("unwritable Models editor still offers Apply: %s", body)
+	}
+	rr := applyModelsForm(t, srv, key.ID, url.Values{"source_detector": {"local"}})
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "not writable") {
+		t.Fatalf("unwritable apply response = %d: %s", rr.Code, rr.Body.String())
+	}
+	for _, c := range srv.cfg.Control.List(key.ID, 10) {
+		if c.Action == "settings.set" {
+			t.Fatal("unwritable apply queued settings.set")
+		}
+	}
+}
+
+func TestPortModelEditorMapsSharedAndLocalModes(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	inf, _ := project(t, st, "inference-1", "diy-inference")
+	port, _ := project(t, st, "port-1", "diy-port")
+	recordInferenceHost(t, st, inf, now, "http://192.0.2.50:8092", true, true)
+	recordCaps(t, st, port, "diy-port", now, "settings.get", "settings.set", "settings.restart")
+	snap := portModelSnapshot()
+	snap["modules"].([]any)[0].(map[string]any)["enable"].(map[string]any)["value"] = "shared"
+	snap["modules"].([]any)[0].(map[string]any)["settings"].([]any)[0] = map[string]any{
+		"key": "AIPORT_MODELD_URL", "label": "Remote inference URL", "kind": "url", "value": "",
+	}
+	installSettingsSnapshot(t, srv, port.ID, "diy-port", snap)
+	body := serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/deployments/"+port.ID, nil)).Body.String()
+	if !strings.Contains(body, `<option value="shared" selected>Shared inference</option>`) {
+		t.Fatalf("port shared detector mode was not rendered as Shared: %s", body)
+	}
+	rr := applyModelsForm(t, srv, port.ID, url.Values{"source_detector": {"local"}})
+	if rr.Code != http.StatusSeeOther {
+		t.Fatalf("apply status = %d: %s", rr.Code, rr.Body.String())
+	}
+	params := deliveredAction(t, srv, port.ID, "settings.set")
+	var values map[string]string
+	if err := json.Unmarshal([]byte(params["values"].(string)), &values); err != nil {
+		t.Fatal(err)
+	}
+	if values["AIPORT_DETECTOR"] != "local" {
+		t.Fatalf("local port detector mode = %#v, want local", values)
+	}
+}
+
+func TestModelsStaleInferenceHostIsDisabledAndRejected(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	inf, _ := project(t, st, "inference-1", "diy-inference")
+	key, _ := project(t, st, "key-1", "diy-key")
+	recordInferenceHost(t, st, inf, now.Add(-2*time.Hour), "http://192.0.2.50:8092", true, true)
+	recordCaps(t, st, key, "diy-key", now, "settings.get", "settings.set", "settings.restart")
+	installSettingsSnapshot(t, srv, key.ID, "diy-key", keyModelSnapshot())
+	body := serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/deployments/"+key.ID, nil)).Body.String()
+	if !strings.Contains(body, "report stale") {
+		t.Fatalf("stale host not marked: %s", body)
+	}
+	rr := applyModelsForm(t, srv, key.ID, url.Values{
+		"source_detector": {"shared"}, "host_detector": {"http://192.0.2.50:8092"},
+	})
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "registered diy-inference host") {
+		t.Fatalf("stale host apply = %d: %s", rr.Code, rr.Body.String())
+	}
+	for _, c := range srv.cfg.Control.List(key.ID, 10) {
+		if c.Action == "settings.set" {
+			t.Fatal("stale host queued settings.set")
+		}
+	}
+}
+
+func TestModelsWaitingDisablesApplyAndRejectsSecondSet(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	key, _ := project(t, st, "key-1", "diy-key")
+	recordCaps(t, st, key, "diy-key", now, "settings.get", "settings.set", "settings.restart")
+	installSettingsSnapshot(t, srv, key.ID, "diy-key", keyModelSnapshot())
+	if _, err := srv.cfg.Control.Submit(key.ID, "diy-key", "settings.get", nil, false, "test"); err != nil {
+		t.Fatal(err)
+	}
+	body := serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/deployments/"+key.ID, nil)).Body.String()
+	if strings.Contains(body, ">Apply and restart<") || !strings.Contains(body, "Waiting for the pending settings command") {
+		t.Fatalf("waiting editor still offers Apply: %s", body)
+	}
+	rr := applyModelsForm(t, srv, key.ID, url.Values{"source_detector": {"local"}})
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Wait for the pending settings command") {
+		t.Fatalf("waiting apply = %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestDeviceSettingsHideLocalOnlyFieldsAndGateCapabilities(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	key, _ := project(t, st, "key-1", "diy-key")
+	recordCaps(t, st, key, "diy-key", now, "settings.get")
+	snap := keyModelSnapshot()
+	snap["system"] = append(snap["system"].([]any), map[string]any{
+		"key": "DIYKEY_VLM_URL", "label": "VLM URL", "kind": "url",
+		"value": "https://vlm.example", "local_only": true,
+	})
+	installSettingsSnapshot(t, srv, key.ID, "diy-key", snap)
+	body := serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/device-settings/"+key.ID, nil)).Body.String()
+	if strings.Contains(body, "DIYKEY_VLM_URL") || strings.Contains(body, "set_DIYKEY_VLM_URL") {
+		t.Fatalf("local-only setting rendered in device settings: %s", body)
+	}
+	if strings.Contains(body, ">Save settings<") || strings.Contains(body, ">Restart now<") {
+		t.Fatalf("unsupported settings actions rendered: %s", body)
+	}
+	if !strings.Contains(body, "does not advertise settings.set") ||
+		!strings.Contains(body, "does not advertise settings.restart") {
+		t.Fatalf("capability hints missing: %s", body)
+	}
+	rr := settingsForm(t, srv.Handler(), key.ID, url.Values{
+		"op": {"apply"}, "set_DIYKEY_VLM_URL": {"https://other.example"},
+	})
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Nothing changed") {
+		t.Fatalf("local-only submit response = %d: %s", rr.Code, rr.Body.String())
+	}
+	for _, c := range srv.cfg.Control.List(key.ID, 10) {
+		if c.Action == "settings.set" {
+			t.Fatal("local-only field was queued")
+		}
+	}
+}

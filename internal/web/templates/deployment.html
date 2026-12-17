@@ -200,25 +200,26 @@
               {{if .Blocked}}<p class="hint">{{.Blocked}}</p>{{end}}
             </div>
             <form method="post" action="/deployments/{{$.Project.ID}}/commands" class="manage-form">
+              {{$action := .}}
               <input type="hidden" name="csrf" value="{{$.CSRF}}">
               <input type="hidden" name="action" value="{{.Name}}">
               {{range .Fields}}
               <div class="manage-field">
-                <label>{{.Label}}{{if .Required}} <span class="req">required</span>{{end}}</label>
+                <label for="field-{{$action.Name}}-{{.Name}}">{{.Label}}{{if .Required}} <span class="req">required</span>{{end}}</label>
                 {{if eq .Type "select"}}
-                <select name="param_{{.Name}}">
+                <select id="field-{{$action.Name}}-{{.Name}}" name="param_{{.Name}}">
                   {{range .Options}}<option value="{{.Value}}" data-name="{{.Label}}">{{.Label}}</option>{{end}}
                 </select>
                 {{else if eq .Type "bool"}}
-                <label class="check"><input type="checkbox" name="param_{{.Name}}" value="true"> Enabled</label>
+                <label class="check"><input id="field-{{$action.Name}}-{{.Name}}" type="checkbox" name="param_{{.Name}}" value="true"> Enabled</label>
                 {{else if eq .Type "list"}}
-                <textarea name="param_{{.Name}}" rows="3" placeholder="one per line"></textarea>
+                <textarea id="field-{{$action.Name}}-{{.Name}}" name="param_{{.Name}}" rows="3" placeholder="one per line"></textarea>
                 {{else if eq .Type "secret"}}
-                <input type="password" name="param_{{.Name}}" autocomplete="new-password">
+                <input id="field-{{$action.Name}}-{{.Name}}" type="password" name="param_{{.Name}}" autocomplete="new-password">
                 {{else if eq .Type "number"}}
-                <input type="number" step="any" name="param_{{.Name}}">
+                <input id="field-{{$action.Name}}-{{.Name}}" type="number" step="any" name="param_{{.Name}}">
                 {{else}}
-                <input type="text" name="param_{{.Name}}"{{if .ConfirmSource}} data-confirm-source="param_{{.ConfirmSource}}"{{end}}>
+                <input id="field-{{$action.Name}}-{{.Name}}" type="text" name="param_{{.Name}}"{{if .ConfirmSource}} data-confirm-source="param_{{.ConfirmSource}}"{{end}}>
                 {{end}}
                 {{if .Help}}<p class="hint">{{.Help}}</p>{{end}}
               </div>
@@ -321,9 +322,9 @@
         {{if .CanEdit}}
         <form method="post" action="/deployments/{{.Project.ID}}/keys" class="inline-form">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
-          <input name="name" placeholder="Key label" maxlength="64" autocomplete="off">
-          <input name="ttl_days" type="number" min="1" max="365" placeholder="TTL days (default 90)">
-          <select name="scope"><option value="report">report</option><option value="control">control</option></select>
+          <input name="name" aria-label="Key label" placeholder="Key label" maxlength="64" autocomplete="off">
+          <input name="ttl_days" type="number" min="1" max="365" aria-label="Key lifetime in days" placeholder="TTL days (default 90)">
+          <select name="scope" aria-label="Key scope"><option value="report">report</option><option value="control">control</option></select>
           <button class="btn small" type="submit">Add key</button>
         </form>
         {{end}}
@@ -385,8 +386,8 @@
         {{if .CanEdit}}
         <form method="post" action="/deployments/{{.Project.ID}}/protect" class="inline-form">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
-          <input name="console_host" maxlength="253" value="{{.Protect.Console}}" placeholder="console IP or host" autocomplete="off">
-          <input type="password" name="api_key" maxlength="512" autocomplete="off" placeholder="{{if .Protect.Configured}}Leave blank to keep the current key{{else}}Protect API key{{end}}">
+          <input name="console_host" aria-label="Protect console host" maxlength="253" value="{{.Protect.Console}}" placeholder="console IP or host" autocomplete="off">
+          <input type="password" name="api_key" aria-label="Protect API key" maxlength="512" autocomplete="off" placeholder="{{if .Protect.Configured}}Leave blank to keep the current key{{else}}Protect API key{{end}}">
           <label class="check"><input type="checkbox" name="insecure" value="1"{{if .Protect.Insecure}} checked{{end}}> Allow self-signed certificate</label>
           <button class="btn small" type="submit">Save</button>
           {{if .Protect.Configured}}<button class="btn danger small" type="submit" name="action" value="clear" formnovalidate>Clear</button>{{end}}

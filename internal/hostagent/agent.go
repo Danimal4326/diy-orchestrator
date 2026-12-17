@@ -504,8 +504,19 @@ func (a *Agent) controlLoop(ctx context.Context) {
 		// idle pause bounds the next poll without making a queued command wait.
 		wait := time.Second
 		if err != nil {
-			a.logf("control poll failed: %v; retrying in %s", err, a.control)
 			wait = a.control
+			var se *statusError
+			if errors.As(err, &se) {
+				switch {
+				case se.RetryAfter > 0:
+					wait = se.RetryAfter
+				case se.Code == http.StatusUnauthorized || se.Code == http.StatusForbidden:
+					wait = 5 * time.Minute
+				case se.Code == http.StatusUnprocessableEntity:
+					wait = 60 * time.Second
+				}
+			}
+			a.logf("control poll failed: %v; retrying in %s", err, wait)
 		}
 		if !a.wait(ctx, wait, a.wakeControl) {
 			return

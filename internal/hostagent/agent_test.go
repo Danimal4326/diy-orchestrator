@@ -1064,6 +1064,50 @@ func TestLoopsRetryAtTheFlatInterval(t *testing.T) {
 	}
 }
 
+func TestControlHonoursRetryAfterAndUnauthorized(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		retry  string
+		want   time.Duration
+	}{
+		{http.StatusTooManyRequests, "7", 7 * time.Second},
+		{http.StatusServiceUnavailable, "90", 90 * time.Second},
+		{http.StatusUnauthorized, "", 5 * time.Minute},
+		{http.StatusUnprocessableEntity, "", 60 * time.Second},
+		{http.StatusServiceUnavailable, "", 5 * time.Second},
+	} {
+		t.Run(fmt.Sprintf("%d-%s", tc.status, tc.retry), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.retry != "" {
+					w.Header().Set("Retry-After", tc.retry)
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			a := &Agent{
+				endpoint: srv.URL, reportURL: srv.URL + "/api/v1/report",
+				commandsURL: srv.URL + "/api/v1/commands",
+				reportKey:   reportKey, controlKey: controlKey,
+				hostname: "host-a", version: "test",
+				interval: 5 * time.Second, control: 5 * time.Second,
+				client: srv.Client(), collector: NewCollector(),
+				logger:     log.New(io.Discard, "", 0),
+				now:        fixedNow,
+				wakeReport: make(chan struct{}, 1), wakeControl: make(chan struct{}, 1),
+			}
+			var got time.Duration
+			a.waitFn = func(_ context.Context, d time.Duration, _ <-chan struct{}) bool {
+				got = d
+				return false
+			}
+			a.controlLoop(context.Background())
+			if got != tc.want {
+				t.Fatalf("control wait = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestReportBackfillsBufferedSamples(t *testing.T) {
 	f, srv := newFakeOrchestrator(t)
 	c := testCollector(t)

@@ -23,11 +23,21 @@
       var shared = feature.querySelector('[data-model-shared]');
       var local = feature.querySelector('[data-model-local]');
       if (!source) return;
+      var readOnly = feature.dataset.modelReadonly === 'true';
+      function setDisabled(section, disabled) {
+        if (!section || readOnly) return;
+        section.querySelectorAll('input, select, textarea').forEach(function (el) {
+          el.disabled = disabled;
+        });
+      }
       function sync() {
         var sharedOn = source.value === 'shared';
         if (shared) shared.hidden = !sharedOn;
+        setDisabled(shared, !sharedOn);
         var fallbackLocal = fallback && fallback.value === 'local';
-        if (local) local.hidden = sharedOn && !fallbackLocal;
+        var localOn = !sharedOn || fallbackLocal;
+        if (local) local.hidden = !localOn;
+        setDisabled(local, !localOn);
       }
       if (!source.dataset.modelBound) {
         source.dataset.modelBound = '1';

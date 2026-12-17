@@ -309,6 +309,7 @@ directory in place.
 | `settings.get` | no | none |
 | `settings.set` | no | `values` (JSON object string), `restart` (bool) |
 | `settings.restart` | no | none |
+| `settings.set_interval` | no | `seconds` (1..86400), saved orchestrator config only |
 
 The host goes offline for the reboot. The project shows stale until the next
 report.
@@ -316,7 +317,8 @@ report.
 `settings.get`, `settings.set` and `settings.restart` use the same contract as
 diy-port: the catalog and current values come from the local console's
 `catalog.py`, values are written to `diykey.env` through `envfile.write`, and a
-restart is applied after the result is posted.
+restart is applied after the result is posted. VLM/STT consent fields remain
+local-only and are excluded from the orchestrator settings form.
 
 ## Security model
 

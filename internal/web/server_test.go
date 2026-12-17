@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -21,12 +22,14 @@ import (
 
 func testServer(t *testing.T, perMinute int, now time.Time) (*Server, *store.Store) {
 	t.Helper()
-	st, err := store.Open(t.TempDir(), bytes.Repeat([]byte{6}, 32), store.Options{KeyTTL: 24 * time.Hour, KeyRenewWindow: 8 * time.Hour})
+	dir := t.TempDir()
+	st, err := store.Open(dir, bytes.Repeat([]byte{6}, 32), store.Options{KeyTTL: 24 * time.Hour, KeyRenewWindow: 8 * time.Hour})
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
 	srv, err := New(Config{
 		Store:            st,
+		AuditPath:        filepath.Join(dir, "audit.jsonl"),
 		DevNoAuth:        true,
 		Integrations:     builtin.MustNew(),
 		StaleAfter:       time.Minute,

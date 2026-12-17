@@ -48,10 +48,13 @@ func (c Client) Cameras(ctx context.Context) ([]Camera, error) {
 
 	client := c.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.DialContext = safeDialContext
+		client = &http.Client{Timeout: 10 * time.Second, Transport: transport}
 	}
 	if c.Insecure {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.DialContext = safeDialContext
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // local consoles ship a self-signed cert
 		client = &http.Client{Timeout: client.Timeout, Transport: transport}
 	}
@@ -74,6 +77,46 @@ func (c Client) Cameras(ctx context.Context) ([]Camera, error) {
 		return nil, fmt.Errorf("protect: decode cameras: %w", err)
 	}
 	return cameras, nil
+}
+
+func blockedConsoleIP(ip net.IP) bool {
+	return ip == nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast()
+}
+
+// safeDialContext resolves the console hostname at connect time and refuses
+// loopback/link-local targets, including a DNS answer changed after validation.
+func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	if ip := net.ParseIP(host); ip != nil {
+		if blockedConsoleIP(ip) {
+			return nil, fmt.Errorf("protect: console address is not routable")
+		}
+		return dialer.DialContext(ctx, network, addr)
+	}
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, fmt.Errorf("protect: resolve console host: %w", err)
+	}
+	var lastErr error
+	for _, resolved := range addrs {
+		if blockedConsoleIP(resolved.IP) {
+			return nil, fmt.Errorf("protect: console address is not routable")
+		}
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(resolved.IP.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("protect: console host has no addresses")
+	}
+	return nil, lastErr
 }
 
 // cameraEndpoint turns the console value from a report (for example

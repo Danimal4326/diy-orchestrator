@@ -65,7 +65,10 @@
         <div class="alert warn"><strong>Vacuum warning.</strong> Vacuuming rewrites <code>orchestrator.db</code>, blocks report writes while it runs, and can take several minutes on slow storage. Back up the state directory first. The database needs temporary free space roughly equal to its current size.</div>
         <form method="post" action="/settings/database/vacuum">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
-          <label>Type <code>VACUUM</code> to confirm<input name="confirm" autocomplete="off" required></label>
+          <div class="field">
+            <label for="vacuum-confirm">Type <code>VACUUM</code> to confirm</label>
+            <input id="vacuum-confirm" name="confirm" autocomplete="off" required>
+          </div>
           <div class="actions"><button class="btn danger" type="submit">Vacuum database</button></div>
         </form>
       </section>

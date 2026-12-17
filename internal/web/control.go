@@ -52,6 +52,9 @@ func commandWait(raw string) (time.Duration, error) {
 func (s *Server) handleCommandNext(w http.ResponseWriter, r *http.Request) {
 	token, ok := bearerToken(r)
 	if !ok {
+		s.auditAuthFailure(r, "command_unauthorized", map[string]any{
+			"remote": remoteHost(r), "key_id": "",
+		})
 		writeUnauthorized(w)
 		return
 	}
@@ -116,6 +119,10 @@ func (s *Server) handleCommandNext(w http.ResponseWriter, r *http.Request) {
 		now := s.now()
 		freshProject, _, authErr := s.cfg.Store.Authenticate(token, now, apikey.ScopeControl)
 		if authErr != nil {
+			id, _, _ := apikey.Parse(token)
+			s.auditAuthFailure(r, "command_unauthorized", map[string]any{
+				"remote": remoteHost(r), "key_id": id,
+			})
 			writeUnauthorized(w)
 			return
 		}
@@ -146,12 +153,19 @@ type commandResultRequest struct {
 func (s *Server) handleCommandResult(w http.ResponseWriter, r *http.Request) {
 	token, ok := bearerToken(r)
 	if !ok {
+		s.auditAuthFailure(r, "command_unauthorized", map[string]any{
+			"remote": remoteHost(r), "key_id": "",
+		})
 		writeUnauthorized(w)
 		return
 	}
 	now := s.now()
 	project, key, err := s.cfg.Store.Authenticate(token, now, apikey.ScopeControl)
 	if err != nil {
+		id, _, _ := apikey.Parse(token)
+		s.auditAuthFailure(r, "command_unauthorized", map[string]any{
+			"remote": remoteHost(r), "key_id": id,
+		})
 		writeUnauthorized(w)
 		return
 	}

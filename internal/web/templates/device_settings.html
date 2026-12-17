@@ -25,12 +25,13 @@
         {{if .Target.Note}}<p class="hint">{{.Target.Note}}</p>{{end}}
         {{if .Target.Error}}<div class="alert warn">{{.Target.Error}}</div>{{end}}
         {{if .HasSnapshot}}{{if not .Target.EnvWritable}}<div class="alert warn">The env file is not writable by the agent. Applying is refused.</div>{{end}}{{end}}
+        {{if and .HasSnapshot .CanEdit (not .CanSave)}}<div class="alert warn">This agent does not advertise settings.set. Changes are read-only here.</div>{{end}}
         {{if .Target.Pending}}<div class="alert warn">{{.Target.Pending}} saved setting(s) differ from the running process. Restart to apply them.</div>{{end}}
         {{if .Waiting}}<div class="alert warn">Waiting for the agent to run {{.PendingAction}}. This page refreshes every 2 seconds.</div>{{end}}
         {{if .LastError}}<div class="alert bad">{{.LastError}}</div>{{end}}
         <div class="actions">
           <a class="btn ghost small" href="/deployments/{{.Project.ID}}" data-nav>Back to deployment</a>
-          {{if and .CanEdit (not .Waiting)}}
+          {{if and .CanRefresh (not .Waiting)}}
           <form method="post" action="/device-settings/{{.Project.ID}}" class="inline-form">
             <input type="hidden" name="csrf" value="{{.CSRF}}">
             <input type="hidden" name="op" value="refresh">
@@ -108,11 +109,11 @@
         </section>
         {{end}}
 
-        {{if .CanEdit}}
+        {{if and .CanEdit .CanSave}}
         <div class="settings-savebar">
           <span class="hint">Only changed fields are sent. A blank secret keeps the stored value.</span>
-          <button class="btn primary" type="submit"{{if not .Target.EnvWritable}} disabled{{end}}>Save settings</button>
-          <button class="btn warn" type="submit" name="restart" value="1"{{if not .Target.EnvWritable}} disabled{{end}}>Save and restart</button>
+          <button class="btn primary" type="submit"{{if or (not .Target.EnvWritable) .Waiting}} disabled{{end}}>Save settings</button>
+          {{if .CanRestart}}<button class="btn warn" type="submit" name="restart" value="1"{{if or (not .Target.EnvWritable) .Waiting}} disabled{{end}}>Save and restart</button>{{end}}
         </div>
         {{end}}
       </form>
@@ -120,12 +121,14 @@
       <section class="panel">
         <div class="panel-head"><h2>Restart</h2><span class="hint">{{if .Target.Restart}}{{.Target.Restart}}{{else}}no restart mechanism detected{{end}}</span></div>
         <p class="hint">A restart drops the instance's streams and re-dials Protect.</p>
-        {{if .CanEdit}}
+        {{if .CanRestart}}
         <form method="post" action="/device-settings/{{.Project.ID}}" class="inline-form">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
           <input type="hidden" name="op" value="restart">
-          <button class="btn warn small" type="submit">Restart now</button>
+          <button class="btn warn small" type="submit"{{if .Waiting}} disabled{{end}}>Restart now</button>
         </form>
+        {{else}}
+        <p class="hint">This agent does not advertise settings.restart.</p>
         {{end}}
       </section>
       {{end}}

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -21,12 +22,14 @@ import (
 
 func testServer(t *testing.T, perMinute int, now time.Time) (*Server, *store.Store) {
 	t.Helper()
-	st, err := store.Open(t.TempDir(), bytes.Repeat([]byte{6}, 32), store.Options{KeyTTL: 24 * time.Hour, KeyRenewWindow: 8 * time.Hour})
+	dir := t.TempDir()
+	st, err := store.Open(dir, bytes.Repeat([]byte{6}, 32), store.Options{KeyTTL: 24 * time.Hour, KeyRenewWindow: 8 * time.Hour})
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
 	srv, err := New(Config{
 		Store:            st,
+		AuditPath:        filepath.Join(dir, "audit.jsonl"),
 		DevNoAuth:        true,
 		Integrations:     builtin.MustNew(),
 		StaleAfter:       time.Minute,
@@ -515,7 +518,7 @@ func TestAlertsPageAndDismiss(t *testing.T) {
 		t.Fatalf("alerts status = %d", rr.Code)
 	}
 	body := rr.Body.String()
-	for _, want := range []string{"Instance health: degraded", "Dismiss", "active"} {
+	for _, want := range []string{"Instance health: degraded", "Dismiss", "active", "status warn"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("alerts page missing %q", want)
 		}
@@ -523,6 +526,11 @@ func TestAlertsPageAndDismiss(t *testing.T) {
 	list := store.List()
 	if len(list) != 1 || store.CountActive() != 1 {
 		t.Fatalf("alerts = %+v active=%d", list, store.CountActive())
+	}
+	fleet := serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/", nil)).Body.String()
+	if !strings.Contains(fleet, `<div class="k">Open alerts</div><div class="v bad">1</div>`) ||
+		!strings.Contains(fleet, `<span class="count bad">1</span>`) {
+		t.Fatalf("fleet and sidebar alert counts do not match the active alert store: %s", fleet)
 	}
 
 	csrf, cookie := csrfPair(t, srv.Handler())
@@ -535,6 +543,13 @@ func TestAlertsPageAndDismiss(t *testing.T) {
 	}
 	if store.CountActive() != 0 {
 		t.Fatal("dismissed alert is still active")
+	}
+	fleet = serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/", nil)).Body.String()
+	if strings.Contains(fleet, `<span class="count bad">1</span>`) {
+		t.Fatal("sidebar still shows the dismissed alert")
+	}
+	if !strings.Contains(fleet, `<div class="k">Open alerts</div><div class="v bad">0</div>`) {
+		t.Fatal("fleet alert count did not drop to zero after dismiss")
 	}
 	rr = serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/alerts", nil))
 	if !strings.Contains(rr.Body.String(), "dismissed") {
@@ -938,10 +953,13 @@ func TestQuickInstallScript(t *testing.T) {
 		t.Fatalf("status = %d", rr.Code)
 	}
 	body := rr.Body.String()
-	for _, want := range []string{"#!/bin/sh", "--orchestrator", "/etc/diy-port/orchestrator.env", "DIY_ORCHESTRATOR_CONTROL_KEY"} {
+	for _, want := range []string{"#!/bin/sh", "--orchestrator", "/etc/diy-port/orchestrator.env", "DIYPORT_ORCHESTRATOR_CONTROL_KEY", "DIYPORT_ORCHESTRATOR_ENDPOINT="} {
 		if !strings.Contains(body, want) {
 			t.Errorf("script is missing %q", want)
 		}
+	}
+	if strings.Contains(body, "printf 'DIY_ORCHESTRATOR_") {
+		t.Error("script writes the legacy orchestrator env names")
 	}
 }
 
@@ -1042,6 +1060,24 @@ func TestSdwanKindKeepsItsOwnAccent(t *testing.T) {
 	for _, line := range strings.Split(string(css), "\n") {
 		if strings.Contains(line, "k-sdwan") && strings.Contains(line, "var(--accent)") {
 			t.Fatalf("sdwan kind still follows the global accent: %s", line)
+		}
+	}
+}
+
+func TestCleanupCSSTokensAndWrapping(t *testing.T) {
+	css, err := content.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(css)
+	for _, want := range []string{
+		".hint { font-size: 11.5px; color: var(--muted); margin: 6px 0 0; overflow-wrap: anywhere; }",
+		"overflow-wrap: anywhere; word-break: break-word;",
+		".kind.k-inference", ".kind.k-host", ".spark.k-inference", ".spark.k-host",
+		".type-card.k-inference", ".type-card.k-host",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("app.css missing cleanup rule %q", want)
 		}
 	}
 }

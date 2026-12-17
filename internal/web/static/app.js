@@ -1,5 +1,55 @@
 (function () {
   var root = document.documentElement;
+  var autoRefreshTimer = null;
+
+  function initAutoRefresh() {
+    if (autoRefreshTimer) {
+      clearTimeout(autoRefreshTimer);
+      autoRefreshTimer = null;
+    }
+    var target = document.querySelector('[data-auto-refresh]');
+    if (!target) return;
+    var ms = parseInt(target.getAttribute('data-auto-refresh'), 10);
+    if (!isFinite(ms) || ms < 250) return;
+    autoRefreshTimer = setTimeout(function () {
+      window.location.reload();
+    }, ms);
+  }
+
+  function initModelSource() {
+    document.querySelectorAll('[data-model-feature]').forEach(function (feature) {
+      var source = feature.querySelector('[data-model-source]');
+      var fallback = feature.querySelector('[data-model-fallback]');
+      var shared = feature.querySelector('[data-model-shared]');
+      var local = feature.querySelector('[data-model-local]');
+      if (!source) return;
+      var readOnly = feature.dataset.modelReadonly === 'true';
+      function setDisabled(section, disabled) {
+        if (!section || readOnly) return;
+        section.querySelectorAll('input, select, textarea').forEach(function (el) {
+          el.disabled = disabled;
+        });
+      }
+      function sync() {
+        var sharedOn = source.value === 'shared';
+        if (shared) shared.hidden = !sharedOn;
+        setDisabled(shared, !sharedOn);
+        var fallbackLocal = fallback && fallback.value === 'local';
+        var localOn = !sharedOn || fallbackLocal;
+        if (local) local.hidden = !localOn;
+        setDisabled(local, !localOn);
+      }
+      if (!source.dataset.modelBound) {
+        source.dataset.modelBound = '1';
+        source.addEventListener('change', sync);
+      }
+      if (fallback && !fallback.dataset.modelBound) {
+        fallback.dataset.modelBound = '1';
+        fallback.addEventListener('change', sync);
+      }
+      sync();
+    });
+  }
 
   function initTheme() {
     var btn = document.getElementById('theme-toggle');
@@ -289,6 +339,8 @@
   }
 
   function initPage() {
+    initAutoRefresh();
+    initModelSource();
     initTheme();
     initAccent();
     initConfirm();

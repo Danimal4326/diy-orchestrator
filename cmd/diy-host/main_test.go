@@ -6,7 +6,25 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hutchx86/diy-orchestrator/internal/info"
 )
+
+func TestResolveHostUUID(t *testing.T) {
+	if got, err := resolveHostUUID("machine-1", "host-a"); err != nil || got != "machine-1" {
+		t.Fatalf("configured = %q, %v", got, err)
+	}
+	if _, err := resolveHostUUID("bad host", "host-a"); err == nil {
+		t.Fatal("configured uuid with whitespace was accepted")
+	}
+	got, err := resolveHostUUID("", "host with space")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := info.ValidHostUUID(got); err != nil {
+		t.Fatalf("fallback uuid = %q: %v", got, err)
+	}
+}
 
 func TestParseInterval(t *testing.T) {
 	for _, tc := range []struct {

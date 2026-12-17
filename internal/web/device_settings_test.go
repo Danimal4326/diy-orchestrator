@@ -250,6 +250,24 @@ func TestDeviceSettingsApplyBooleanOff(t *testing.T) {
 	}
 }
 
+func TestDeviceSettingsSaveAndRestartWithoutChangesQueuesRestart(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	p, _ := project(t, st, "port-1", "diy-port")
+	recordCaps(t, st, p, "diy-port", now, "settings.get", "settings.set", "settings.restart")
+	installSettingsSnapshot(t, srv, p.ID, "diy-port", modelSnapshot())
+	h := srv.Handler()
+	form := url.Values{"op": {"apply"}, "restart": {"1"}}
+	rr := settingsForm(t, h, p.ID, form)
+	if rr.Code != http.StatusSeeOther {
+		t.Fatalf("apply status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	params := deliveredAction(t, srv, p.ID, "settings.restart")
+	if params == nil {
+		t.Fatal("settings.restart not queued")
+	}
+}
+
 func TestDeviceSettingsApplyNothingChanged(t *testing.T) {
 	now := time.Now().UTC()
 	srv, st := testServer(t, 60, now)
@@ -343,6 +361,82 @@ func TestDeviceSettingsRequiresExplicitLoad(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("settings.get queued %d times, want once", count)
+	}
+}
+
+func TestDeploymentLinksReadOnlyDeviceSettings(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	p, _ := project(t, st, "key-1", "diy-key")
+	recordCaps(t, st, p, "diy-key", now, "settings.get")
+	rr := serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/deployments/"+p.ID, nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("deployment status = %d", rr.Code)
+	}
+	if !strings.Contains(rr.Body.String(), "Open device settings") {
+		t.Fatal("read-only device settings page has no route from the deployment")
+	}
+}
+
+func TestDeviceSettingsWaitingAutoRefreshIsExternal(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	p, _ := project(t, st, "key-1", "diy-key")
+	recordCaps(t, st, p, "diy-key", now, "settings.get", "settings.set", "settings.restart")
+
+	rr := settingsForm(t, srv.Handler(), p.ID, url.Values{"op": {"refresh"}})
+	if rr.Code != http.StatusSeeOther {
+		t.Fatalf("refresh status = %d", rr.Code)
+	}
+	rr = serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/device-settings/"+p.ID, nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("waiting page status = %d", rr.Code)
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, "Waiting for the agent to run settings.get") ||
+		!strings.Contains(body, `data-auto-refresh="2000"`) {
+		t.Fatalf("waiting page missing auto-refresh state: %s", body)
+	}
+	if strings.Contains(body, "<script>setTimeout") || strings.Contains(body, "location.reload();") {
+		t.Fatal("waiting page contains an inline reload script")
+	}
+	if csp := rr.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") {
+		t.Fatalf("Content-Security-Policy = %q", csp)
+	}
+}
+
+func TestDeviceSettingsSaveAndRestartWithoutSetCapability(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	p, _ := project(t, st, "port-1", "diy-port")
+	recordCaps(t, st, p, "diy-port", now, "settings.get", "settings.restart")
+	installSettingsSnapshot(t, srv, p.ID, "diy-port", modelSnapshot())
+	form := url.Values{"op": {"apply"}, "restart": {"1"}}
+	rr := settingsForm(t, srv.Handler(), p.ID, form)
+	if rr.Code != http.StatusSeeOther {
+		t.Fatalf("apply status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	if deliveredAction(t, srv, p.ID, "settings.restart") == nil {
+		t.Fatal("settings.restart not queued")
+	}
+}
+
+func TestDeviceSettingsUnknownModelRequiresChoice(t *testing.T) {
+	now := time.Now().UTC()
+	srv, st := testServer(t, 60, now)
+	p, _ := project(t, st, "port-1", "diy-port")
+	d := infoFrom(reportBody("diy-port", now))
+	d.Capabilities = []string{"settings.get", "settings.set", "settings.restart", "instance.model"}
+	d.Instance.Model = ""
+	if err := st.RecordReport(p.ID, p.Keys[0].ID, d, now); err != nil {
+		t.Fatal(err)
+	}
+	installSettingsSnapshot(t, srv, p.ID, "diy-port", testSettingsSnapshot())
+	body := serve(srv.Handler(), httptest.NewRequest(http.MethodGet, "/device-settings/"+p.ID, nil)).Body.String()
+	for _, want := range []string{"Choose a model", "The device did not report its model", "disabled"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("device settings missing %q", want)
+		}
 	}
 }
 

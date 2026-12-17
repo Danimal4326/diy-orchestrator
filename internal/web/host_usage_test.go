@@ -8,7 +8,98 @@ import (
 	"time"
 
 	"github.com/hutchx86/diy-orchestrator/internal/info"
+	"github.com/hutchx86/diy-orchestrator/internal/store"
 )
+
+func TestRatioSeriesCarriesChangeOnlyTotal(t *testing.T) {
+	times := make([]time.Time, 125)
+	history := make([]map[string]float64, 125)
+	for i := range history {
+		times[i] = time.Unix(int64(i), 0).UTC()
+		history[i] = map[string]float64{"mem.used_bytes": 4 << 30}
+		if i == 0 {
+			history[i]["mem.total_bytes"] = 8 << 30
+		}
+	}
+	points := ratioSeries(history, times, "mem.percent", "mem.used_bytes", "mem.total_bytes", 8<<30)
+	if len(points) != len(history) {
+		t.Fatalf("RAM points = %d, want %d", len(points), len(history))
+	}
+	if points[0].Value != 50 {
+		t.Fatalf("first RAM point = %v, want 50", points[0].Value)
+	}
+}
+
+func TestDiskSeriesUsesDottedFallback(t *testing.T) {
+	times := []time.Time{time.Unix(0, 0), time.Unix(1, 0)}
+	history := []map[string]float64{
+		{"disk.used.bytes": 100 << 30},
+		{"disk.used.bytes": 100 << 30},
+	}
+	points := diskSeries(history, times, 0, 200<<30, 0)
+	if len(points) != 2 {
+		t.Fatalf("dotted disk points = %d, want 2", len(points))
+	}
+	if points[0].Value != 50 {
+		t.Fatalf("dotted disk value = %v, want 50", points[0].Value)
+	}
+}
+
+func TestRatioSeriesUsesTotalOnlySample(t *testing.T) {
+	times := []time.Time{time.Unix(0, 0), time.Unix(1, 0)}
+	history := []map[string]float64{
+		{"mem.total_bytes": 8 << 30},
+		{"mem.used_bytes": 2 << 30},
+	}
+	points := ratioSeries(history, times, "mem.percent", "mem.used_bytes", "mem.total_bytes", 0)
+	if len(points) != 1 || points[0].Value != 25 {
+		t.Fatalf("points = %+v, want one 25%% point", points)
+	}
+}
+
+func TestUsageCurrentUsesHistoryTotal(t *testing.T) {
+	project := store.ProjectView{
+		History: []map[string]float64{
+			{"mem.used_bytes": 4 << 30},
+			{"mem.used_bytes": 4 << 30, "mem.total_bytes": 16 << 30, "disk.used_bytes": 100 << 30, "disk.total_bytes": 200 << 30},
+		},
+		HistoryTimes: []time.Time{time.Unix(0, 0), time.Unix(1, 0)},
+		Report: &info.DeviceInfo{Metrics: []info.Metric{
+			{Key: "mem.used_bytes", Unit: "bytes", Value: 4 << 30},
+			{Key: "disk.used_bytes", Unit: "bytes", Value: 100 << 30},
+		}},
+	}
+	got := map[string]string{}
+	for _, view := range (&Server{}).buildUsage(project) {
+		got[view.Label] = view.Current
+	}
+	if got["RAM"] != "25%" {
+		t.Fatalf("RAM current = %q, want 25%%", got["RAM"])
+	}
+	if got["DISK"] != "50%" {
+		t.Fatalf("DISK current = %q, want 50%%", got["DISK"])
+	}
+}
+
+func TestUsageCurrentUsesBaseline(t *testing.T) {
+	project := store.ProjectView{
+		History:      []map[string]float64{{"mem.used_bytes": 4 << 30}},
+		HistoryTimes: []time.Time{time.Unix(0, 0)},
+		Baseline:     map[string]float64{"mem.total_bytes": 8 << 30},
+		Report: &info.DeviceInfo{Metrics: []info.Metric{
+			{Key: "mem.used_bytes", Unit: "bytes", Value: 4 << 30},
+		}},
+	}
+	for _, view := range (&Server{}).buildUsage(project) {
+		if view.Label == "RAM" {
+			if view.Current != "50%" {
+				t.Fatalf("RAM current = %q, want 50%%", view.Current)
+			}
+			return
+		}
+	}
+	t.Fatal("RAM usage not found")
+}
 
 func TestHostUsageShowsMemoryDiskAndLoad(t *testing.T) {
 	now := time.Now().UTC()

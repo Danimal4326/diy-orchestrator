@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hutchx86/diy-orchestrator/internal/oidcauth"
 	"github.com/hutchx86/diy-orchestrator/internal/websession"
@@ -193,8 +194,9 @@ type Manager struct {
 }
 
 type failureWindow struct {
-	count int
-	start time.Time
+	count          int
+	start          time.Time
+	throttleLogged bool
 }
 
 func New(path string, sessionKey []byte, secure bool) (*Manager, error) {
@@ -268,11 +270,31 @@ func (m *Manager) newSetupCode() error {
 
 func (m *Manager) SetLogger(logger Logger) { m.logger = logger }
 
+func auditUsername(raw string) string {
+	text := strings.TrimSpace(strings.ToValidUTF8(raw, ""))
+	const limit = 128
+	if len(text) <= limit {
+		return text
+	}
+	var out strings.Builder
+	for _, r := range text {
+		n := utf8.RuneLen(r)
+		if n < 0 {
+			n = 1
+		}
+		if out.Len()+n > limit {
+			break
+		}
+		out.WriteRune(r)
+	}
+	return out.String()
+}
+
 func (m *Manager) log(event, username string) {
 	if m.logger == nil {
 		return
 	}
-	m.logger(event, map[string]any{"actor": username})
+	m.logger(event, map[string]any{"actor": auditUsername(username)})
 }
 
 func (m *Manager) load(allowHeadless bool) error {
@@ -1172,15 +1194,17 @@ func (m *Manager) recordFailure(client string) {
 // reserveAttempt counts a sign-in attempt before the password is hashed, so
 // parallel requests cannot all pass the limit while the first is still being
 // checked. A successful sign-in clears the count.
-func (m *Manager) reserveAttempt(client string) bool {
+func (m *Manager) reserveAttempt(client string) (bool, bool) {
 	m.failMu.Lock()
 	defer m.failMu.Unlock()
 	f := m.failureWindowLocked(client)
 	if f.count >= maxLoginFailures {
-		return false
+		first := !f.throttleLogged
+		f.throttleLogged = true
+		return false, first
 	}
 	f.count++
-	return true
+	return true, false
 }
 
 func (m *Manager) failureWindowLocked(client string) *failureWindow {
@@ -1413,8 +1437,10 @@ func (m *Manager) loginPostHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client := clientHost(r)
-	if !m.reserveAttempt(client) {
-		m.log("admin_login_throttled", strings.TrimSpace(r.FormValue("username")))
+	if ok, first := m.reserveAttempt(client); !ok {
+		if first {
+			m.log("admin_login_throttled", r.FormValue("username"))
+		}
 		w.Header().Set("Retry-After", fmt.Sprint(int(loginWindow.Seconds())))
 		http.Error(w, "too many failed sign-in attempts; try again later", http.StatusTooManyRequests)
 		return
@@ -1787,6 +1813,7 @@ const loginTemplate = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sign in - diy suite</title>
 <link rel="stylesheet" href="/static/app.css">
+<script src="/static/theme-init.js"></script>
 </head>
 <body class="auth-body">
 <main class="auth-shell">
@@ -1817,6 +1844,7 @@ const passwordTemplate = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Change password - diy suite</title>
 <link rel="stylesheet" href="/static/app.css">
+<script src="/static/theme-init.js"></script>
 </head>
 <body class="auth-body">
 <main class="auth-shell">
@@ -1845,6 +1873,7 @@ const setupTemplate = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Set up administrator - diy suite</title>
 <link rel="stylesheet" href="/static/app.css">
+<script src="/static/theme-init.js"></script>
 </head>
 <body class="auth-body">
 <main class="auth-shell">

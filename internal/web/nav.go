@@ -93,7 +93,7 @@ func reservedRoute(route string) bool {
 	reserved := []string{
 		"/api", "/auth", "/install", "/static", "/healthz",
 		"/hosts", "/deployments", "/setup", "/settings", "/device-settings",
-		"/alerts", "/activity", "/projects", "/csrf",
+		"/models", "/alerts", "/activity", "/projects", "/csrf",
 	}
 	for _, prefix := range reserved {
 		if route == prefix || strings.HasPrefix(route, prefix+"/") {

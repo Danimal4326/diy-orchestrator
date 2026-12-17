@@ -283,6 +283,20 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if _, err := st.PruneSamples(time.Now()); err != nil {
+					log.Printf("diy-orchestrator: prune samples: %v", err)
+				}
+			}
+		}
+	}()
 	shutdownDone := make(chan struct{})
 	go func() {
 		<-ctx.Done()

@@ -124,7 +124,7 @@ internal/authn/        local users, groups, sessions and OIDC provisioning
 internal/oidcauth/     Authentik OIDC relying party
 internal/info/         diy.info/v1 types and validation
 docs/                  published documentation; start at docs/README.md
-packaging/             systemd units, container assets and examples
+deploy/                systemd units, container assets and examples
 .github/workflows/     CI and release
 ```
 

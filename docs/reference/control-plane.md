@@ -21,7 +21,9 @@ independent, so a leaked report key cannot control a device and a leaked control
 key cannot forge reports. Both are 256-bit, HMAC-hashed at rest, one-time
 display, expiring, revocable and rotatable.
 
-The agent reads the control key from `DIY_ORCHESTRATOR_CONTROL_KEY`.
+The agent reads the control key from its project prefix, for example
+`DIYPORT_ORCHESTRATOR_CONTROL_KEY`. The old `DIY_ORCHESTRATOR_CONTROL_KEY` still
+works with a one-time warning.
 
 ## Capabilities
 
@@ -41,10 +43,20 @@ the next report.
 ### Fetch a command
 
     GET /api/v1/commands
+    GET /api/v1/commands?wait=25s
     Authorization: Bearer <control key>
 
 Returns `200` with one command, or `204 No Content` when nothing is pending or
 another command is still in flight.
+
+An optional `wait` duration or number of seconds parks the request until a
+command is queued or the timeout expires. The server caps the wait at 25 seconds
+to stay below its HTTP write timeout. At most four requests may wait for one
+project at once; an extra request gets `429 Too Many Requests` with
+`Retry-After: 1`. A parked request re-checks the control key, key expiry, project
+kind and integration state before claiming a command, so a key revoked or an
+integration disabled during the wait cannot receive one. Command completion
+wakes waiters for the next command.
 
     {
       "command": {
@@ -64,7 +76,10 @@ another command is still in flight.
 The fetch marks the command delivered and starts a 60-second lease. Only one
 command per project is in flight at a time.
 
-The agent should poll every 5 seconds. It must remember the last completed
+Agents should use `?wait=25s` with a client timeout longer than the wait. A
+clean `204` is normal and the next long poll can start immediately; transport
+errors use jittered backoff and must not treat a revoked key's `401` or a waiter
+cap `429` as a successful idle wait. The agent must remember the last completed
 command IDs and ignore a redelivery it has already executed. Delivery is
 at-least-once: if the agent fetches a command and crashes before posting the
 result, the lease expires and the command is redelivered, up to three attempts.
@@ -294,6 +309,7 @@ directory in place.
 | `settings.get` | no | none |
 | `settings.set` | no | `values` (JSON object string), `restart` (bool) |
 | `settings.restart` | no | none |
+| `settings.set_interval` | no | `seconds` (1..86400), saved orchestrator config only |
 
 The host goes offline for the reboot. The project shows stale until the next
 report.
@@ -301,7 +317,8 @@ report.
 `settings.get`, `settings.set` and `settings.restart` use the same contract as
 diy-port: the catalog and current values come from the local console's
 `catalog.py`, values are written to `diykey.env` through `envfile.write`, and a
-restart is applied after the result is posted.
+restart is applied after the result is posted. VLM/STT consent fields remain
+local-only and are excluded from the orchestrator settings form.
 
 ## Security model
 
@@ -329,7 +346,9 @@ restart is applied after the result is posted.
 
 ## Agent requirements
 
-- Poll `GET /api/v1/commands` every 5 seconds, with the control key.
+- Long-poll `GET /api/v1/commands?wait=25s` with the control key and a client
+  timeout longer than the wait. Treat `204` as normal and reconnect immediately;
+  use jittered backoff for transport failures and honor `Retry-After` on `429`.
 - Deduplicate by command ID; the channel is at-least-once.
 - Validate the action and parameters again locally.
 - Re-check preconditions; the model switch needs a writable env file and a known model.
@@ -387,6 +406,17 @@ the fields that changed; a blank secret keeps the stored value. Save and restart
 posts the result before restarting the unit. The snapshot is held in memory with
 the command result, so a restart of the orchestrator asks the agent to load it
 again.
+
+A deployment page also renders **Models** for `diy-inference`, `diy-key` and
+`diy-port`. The `diy-inference` editor selects the shared host models. On
+key and port deployments each shared-capable feature selects **Shared inference**
+or **Local** first. Shared inference chooses a registered `diy-inference`
+deployment that advertises an HTTP(S) base URL through `instance.address`;
+only registered inference deployments are offered. The host's loaded model is
+managed on that host, not selected per client. The fallback selector is
+explicit: wait for shared inference, or use the local model. Model changes are
+submitted as one `settings.set` command with restart, and the model keys are
+omitted from the generic Device settings form to keep one editing surface.
 
 Commands are queued for the enrolled agent and run on that agent's host. The
 orchestrator never executes them locally. The diy-sdwan `site.create` action

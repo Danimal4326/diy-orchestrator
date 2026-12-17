@@ -11,6 +11,16 @@ import (
 	"time"
 )
 
+func TestAuthTemplatesLoadThemeInit(t *testing.T) {
+	for name, tmpl := range map[string]string{
+		"login": loginTemplate, "password": passwordTemplate, "setup": setupTemplate,
+	} {
+		if !strings.Contains(tmpl, `<script src="/static/theme-init.js"></script>`) {
+			t.Errorf("%s template does not load theme-init.js", name)
+		}
+	}
+}
+
 func testManager(t *testing.T) *Manager {
 	t.Helper()
 	key := make([]byte, 32)
@@ -313,6 +323,55 @@ func TestLoginThrottle(t *testing.T) {
 	m.now = func() time.Time { return later }
 	if m.throttled(clientHost(httptest.NewRequest(http.MethodPost, "/auth/login", nil))) {
 		t.Fatal("throttle did not expire")
+	}
+}
+
+func TestThrottledLoginAuditIsBoundedAndLoggedOnce(t *testing.T) {
+	m := testManager(t)
+	if err := m.SetPassword("admin", "a-long-test-password"); err != nil {
+		t.Fatal(err)
+	}
+	var events []string
+	var actors []string
+	m.logger = func(event string, fields map[string]any) {
+		events = append(events, event)
+		actors = append(actors, fields["actor"].(string))
+	}
+	h := m.Handler()
+	cookie := getCSRFCookie(t, h, "/auth/login")
+	huge := strings.Repeat("x", 1<<20)
+	postForm(h, "/auth/login", url.Values{
+		"csrf": {cookie.Value}, "username": {huge}, "password": {"wrong-password-x"},
+	}, cookie)
+	for i := 1; i < maxLoginFailures; i++ {
+		postForm(h, "/auth/login", url.Values{
+			"csrf": {cookie.Value}, "username": {"admin"}, "password": {"wrong-password-x"},
+		}, cookie)
+	}
+	for i := 0; i < 5; i++ {
+		rr := postForm(h, "/auth/login", url.Values{
+			"csrf": {cookie.Value}, "username": {huge}, "password": {"wrong-password-x"},
+		}, cookie)
+		if rr.Code != http.StatusTooManyRequests {
+			t.Fatalf("throttled login = %d, want 429", rr.Code)
+		}
+	}
+	for _, candidate := range []string{strings.Repeat("é", 100), strings.Repeat("😀", 33)} {
+		if got := auditUsername(candidate); len(got) > 128 {
+			t.Fatalf("auditUsername length for unicode = %d, want <= 128", len(got))
+		}
+	}
+	throttled := 0
+	for i, event := range events {
+		if len(actors[i]) > 128 {
+			t.Fatalf("audit actor length = %d, want <= 128", len(actors[i]))
+		}
+		if event == "admin_login_throttled" {
+			throttled++
+		}
+	}
+	if throttled != 1 {
+		t.Fatalf("admin_login_throttled events = %d, want 1", throttled)
 	}
 }
 

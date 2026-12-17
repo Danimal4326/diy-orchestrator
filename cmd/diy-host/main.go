@@ -4,8 +4,10 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -21,6 +23,7 @@ import (
 	"time"
 
 	"github.com/hutchx86/diy-orchestrator/internal/hostagent"
+	"github.com/hutchx86/diy-orchestrator/internal/info"
 )
 
 func main() {
@@ -55,6 +58,10 @@ func run(cfg config) error {
 	if host == "" {
 		return errors.New("hostname is empty; set DIY_HOST_HOSTNAME")
 	}
+	hostUUID, err := resolveHostUUID(cfg.HostUUID, host)
+	if err != nil {
+		return err
+	}
 
 	client, err := newHTTPClient(cfg.CAFile)
 	if err != nil {
@@ -66,6 +73,7 @@ func run(cfg config) error {
 		ReportKey:      cfg.ReportKey,
 		ControlKey:     cfg.ControlKey,
 		Hostname:       host,
+		HostUUID:       hostUUID,
 		Version:        cfg.Version,
 		Address:        detectAddress(cfg.Endpoint),
 		Interval:       cfg.Interval,
@@ -105,6 +113,34 @@ func parseInterval(value string) (time.Duration, error) {
 		return 0, fmt.Errorf("must be positive, got %q", value)
 	}
 	return time.Duration(seconds * float64(time.Second)), nil
+}
+
+func machineID() string {
+	for _, path := range []string{"/etc/machine-id", "/var/lib/dbus/machine-id"} {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			if value := strings.TrimSpace(string(data)); value != "" {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+func resolveHostUUID(configured, hostname string) (string, error) {
+	if configured = strings.TrimSpace(configured); configured != "" {
+		if err := info.ValidHostUUID(configured); err != nil {
+			return "", fmt.Errorf("DIY_HOST_UUID: %w", err)
+		}
+		return configured, nil
+	}
+	if id := machineID(); id != "" {
+		if info.ValidHostUUID(id) == nil {
+			return id, nil
+		}
+	}
+	sum := sha256.Sum256([]byte(hostname))
+	return hex.EncodeToString(sum[:16]), nil
 }
 
 func defaultStateDir() string {

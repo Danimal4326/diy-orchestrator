@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hutchx86/diy-orchestrator/internal/apikey"
@@ -22,13 +24,70 @@ import (
 
 const (
 	projectsSchema     = "diy.orchestrator.projects/v1"
+	settingsSchema     = "diy.orchestrator.settings/v1"
 	defaultTTL         = 90 * 24 * time.Hour
 	defaultRenewWindow = 30 * 24 * time.Hour
 	defaultMaxKeys     = 5
 	defaultHistory     = 120
 	defaultRetention   = 7 * 24 * time.Hour
 	legacyIDPrefix     = "prj_"
+	hostSamplePrefix   = "host:"
+	// Host metrics are shared by every project on one machine. A bucket keeps
+	// reports from those projects from writing the same series repeatedly.
+	hostSampleBucket = 30 * time.Second
 )
+
+// hostMetrics are machine-wide readings. A host project stores them under
+// host:<host-project-id>, and deployments assigned to that host merge the same
+// series.
+var hostMetrics = map[string]bool{
+	"cpu.percent":         true,
+	"gpu.percent":         true,
+	"npu.percent":         true,
+	"mem.percent":         true,
+	"mem.used_bytes":      true,
+	"mem.total_bytes":     true,
+	"disk.percent":        true,
+	"disk.used_bytes":     true,
+	"disk.total_bytes":    true,
+	"disk.used.bytes":     true,
+	"disk.total.bytes":    true,
+	"mem.used.bytes":      true,
+	"mem.total.bytes":     true,
+	"storage.used_bytes":  true,
+	"storage.total_bytes": true,
+	"temp.celsius":        true,
+	"load.1":              true,
+	"load.5":              true,
+	"load.15":             true,
+}
+
+// changeOnlyMetrics are capacities or totals. A new row is written only when
+// the value changes; the latest report still carries the current value.
+var changeOnlyMetrics = map[string]bool{
+	"mem.total_bytes":     true,
+	"storage.total_bytes": true,
+	"cameras.total":       true,
+	"sites.total":         true,
+	"peers.total":         true,
+	"ports.total":         true,
+}
+
+var changeOnlyMetricNames = []string{
+	"mem.total_bytes", "storage.total_bytes", "cameras.total",
+	"sites.total", "peers.total", "ports.total",
+}
+
+type storedSettings struct {
+	Schema               string `json:"schema"`
+	SampleRetentionHours int    `json:"sample_retention_hours"`
+}
+
+type sampleWrite struct {
+	projectID string
+	at        time.Time
+	metrics   map[string]float64
+}
 
 var (
 	ErrNotFound     = errors.New("store: project or key not found")
@@ -36,6 +95,7 @@ var (
 	ErrKindMismatch = errors.New("store: report kind does not match project kind")
 	ErrTooManyKeys  = errors.New("store: too many active keys")
 	ErrInvalid      = errors.New("store: invalid input")
+	ErrMaintenance  = errors.New("store: database maintenance in progress")
 )
 
 // Options controls key lifetime, renewal and retained history.
@@ -80,10 +140,14 @@ type AccessGrant struct {
 
 // Project is the persisted enrollment record.
 type Project struct {
-	ID           string       `json:"id"`
-	Name         string       `json:"name"`
-	Kind         string       `json:"kind,omitempty"`
-	HostID       string       `json:"host_id,omitempty"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Kind   string `json:"kind,omitempty"`
+	HostID string `json:"host_id,omitempty"`
+	// HostUUID is the stable machine identity reported by a diy-host agent.
+	// Deployments share a series through the admin-assigned HostID, not by
+	// sending a UUID.
+	HostUUID     string       `json:"host_uuid,omitempty"`
 	HostInstall  *HostInstall `json:"host_install,omitempty"`
 	CreatedAt    time.Time    `json:"created_at"`
 	Keys         []apikey.Key `json:"keys"`
@@ -97,6 +161,9 @@ type Project struct {
 	Report       *info.DeviceInfo     `json:"-"`
 	History      []map[string]float64 `json:"-"`
 	HistoryTimes []time.Time          `json:"-"`
+	// Baseline holds the latest change-only value before the first history
+	// sample, so a ratio chart stays correct after that row leaves the window.
+	Baseline map[string]float64 `json:"-"`
 	// LastOutage is the most recent transport outage the agent reported.
 	LastOutage *info.Outage `json:"last_outage,omitempty"`
 
@@ -111,6 +178,7 @@ type ProjectView struct {
 	Name         string               `json:"name"`
 	Kind         string               `json:"kind,omitempty"`
 	HostID       string               `json:"host_id,omitempty"`
+	HostUUID     string               `json:"host_uuid,omitempty"`
 	HostInstall  *HostInstall         `json:"host_install,omitempty"`
 	CreatedAt    time.Time            `json:"created_at"`
 	Keys         []apikey.PublicKey   `json:"keys"`
@@ -119,6 +187,7 @@ type ProjectView struct {
 	Report       *info.DeviceInfo     `json:"report,omitempty"`
 	History      []map[string]float64 `json:"-"`
 	HistoryTimes []time.Time          `json:"-"`
+	Baseline     map[string]float64   `json:"-"`
 	LastOutage   *info.Outage         `json:"last_outage,omitempty"`
 }
 
@@ -135,6 +204,10 @@ type Store struct {
 	db     *sql.DB
 	opts   Options
 	now    func() time.Time
+	// retention is the runtime sample-retention window in nanoseconds. It is
+	// loaded from settings.json and can be changed from Settings.
+	retention atomic.Int64
+	vacuuming atomic.Bool
 
 	mu       sync.RWMutex
 	projects map[string]*Project
@@ -171,6 +244,11 @@ func Open(dir string, pepper []byte, opts Options) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "reports"), 0o700); err != nil {
 		return nil, fmt.Errorf("store: create state dir: %w", err)
 	}
+	retention, err := loadSampleRetention(filepath.Join(dir, "settings.json"), opts.SampleRetention)
+	if err != nil {
+		return nil, err
+	}
+	opts.SampleRetention = retention
 	audit, err := openAudit(filepath.Join(dir, "audit.jsonl"), opts.AuditMaxBytes)
 	if err != nil {
 		return nil, err
@@ -190,12 +268,18 @@ func Open(dir string, pepper []byte, opts Options) (*Store, error) {
 		projects: make(map[string]*Project),
 		keyIndex: make(map[string]string),
 	}
+	s.retention.Store(int64(retention))
 	if err := s.load(); err != nil {
 		db.Close()
 		audit.Close()
 		return nil, err
 	}
 	if err := s.migrateProjectIDs(); err != nil {
+		db.Close()
+		audit.Close()
+		return nil, err
+	}
+	if _, err := s.PruneSamples(s.now()); err != nil {
 		db.Close()
 		audit.Close()
 		return nil, err
@@ -211,6 +295,182 @@ func Open(dir string, pepper []byte, opts Options) (*Store, error) {
 // Close releases the sample database and the audit file.
 func (s *Store) Close() error {
 	return errors.Join(s.db.Close(), s.audit.Close())
+}
+
+// SampleRetention returns the runtime retention window.
+func (s *Store) SampleRetention() time.Duration {
+	return time.Duration(s.retention.Load())
+}
+
+// SetSampleRetention persists a new whole-hour retention window and prunes
+// rows immediately. The SQLite file only shrinks after Vacuum.
+func (s *Store) SetSampleRetention(d time.Duration) error {
+	if d < time.Hour || d%time.Hour != 0 || d > 365*24*time.Hour {
+		return fmt.Errorf("%w: retention must be whole hours from 1 to 8760", ErrInvalid)
+	}
+	s.reportMu.Lock()
+	defer s.reportMu.Unlock()
+	settingsPath := filepath.Join(s.dir, "settings.json")
+	previous, prevErr := os.ReadFile(settingsPath)
+	if prevErr != nil && !os.IsNotExist(prevErr) {
+		return fmt.Errorf("store: read settings: %w", prevErr)
+	}
+	if err := saveSampleRetention(settingsPath, d); err != nil {
+		return err
+	}
+	old := s.SampleRetention()
+	s.retention.Store(int64(d))
+	cutoff := s.now().Add(-d)
+	if _, err := s.deleteSamplesBeforeLocked(cutoff); err != nil {
+		s.retention.Store(int64(old))
+		var restoreErr error
+		if previous != nil {
+			restoreErr = writeAtomic(settingsPath, previous, 0o600)
+		} else {
+			restoreErr = os.Remove(settingsPath)
+			if os.IsNotExist(restoreErr) {
+				restoreErr = nil
+			}
+		}
+		if restoreErr != nil {
+			return fmt.Errorf("%w (restore settings: %v)", err, restoreErr)
+		}
+		return err
+	}
+	s.trimHistories(cutoff)
+	return nil
+}
+
+// PruneSamples applies the current retention window.
+func (s *Store) PruneSamples(now time.Time) (int64, error) {
+	s.reportMu.Lock()
+	defer s.reportMu.Unlock()
+	cutoff := now.Add(-s.SampleRetention())
+	n, err := s.deleteSamplesBeforeLocked(cutoff)
+	if err != nil {
+		return 0, err
+	}
+	s.trimHistories(cutoff)
+	return n, nil
+}
+
+func (s *Store) trimHistories(cutoff time.Time) {
+	cutoff = cutoff.Add(-hostSampleBucket)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, proj := range s.projects {
+		if proj.Baseline == nil {
+			proj.Baseline = make(map[string]float64)
+		}
+		proj.History, proj.HistoryTimes = trimHistoryBefore(
+			proj.History, proj.HistoryTimes, proj.Baseline, cutoff)
+	}
+}
+
+func (s *Store) deleteSamplesBeforeLocked(cutoff time.Time) (int64, error) {
+	projectCutoff := cutoff.UnixNano()
+	hostCutoff := cutoff.Add(-hostSampleBucket).UnixNano()
+	var total int64
+	for _, q := range []struct {
+		query string
+		cut   int64
+	}{
+		{`DELETE FROM samples WHERE collected_at < ? AND project_id NOT LIKE 'host:%'`, projectCutoff},
+		{`DELETE FROM samples WHERE collected_at < ? AND project_id LIKE 'host:%'`, hostCutoff},
+	} {
+		res, err := s.db.Exec(q.query, q.cut)
+		if err != nil {
+			return total, fmt.Errorf("store: prune samples: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, fmt.Errorf("store: prune samples count: %w", err)
+		}
+		total += n
+	}
+	return total, nil
+}
+
+// Vacuum rewrites the database and truncates the WAL. It serializes with
+// report writers and may take minutes on a slow disk.
+func (s *Store) Vacuum(ctx context.Context) error {
+	s.reportMu.Lock()
+	s.vacuuming.Store(true)
+	defer func() {
+		s.vacuuming.Store(false)
+		s.reportMu.Unlock()
+	}()
+	if _, err := s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		return fmt.Errorf("store: checkpoint before vacuum: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `VACUUM`); err != nil {
+		return fmt.Errorf("store: vacuum: %w", err)
+	}
+	return nil
+}
+
+// DatabaseStats returns the on-disk size (including WAL and shared memory) and
+// the current sample-row count.
+func (s *Store) DatabaseStats() (bytes int64, rows int64, err error) {
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		info, statErr := os.Stat(filepath.Join(s.dir, "orchestrator.db"+suffix))
+		if statErr != nil {
+			if os.IsNotExist(statErr) {
+				continue
+			}
+			return 0, 0, fmt.Errorf("store: stat sample db: %w", statErr)
+		}
+		bytes += info.Size()
+	}
+	if s.vacuuming.Load() {
+		return bytes, 0, ErrMaintenance
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM samples`).Scan(&rows); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return bytes, 0, ErrMaintenance
+		}
+		return bytes, 0, fmt.Errorf("store: count samples: %w", err)
+	}
+	return bytes, rows, nil
+}
+
+func loadSampleRetention(path string, fallback time.Duration) (time.Duration, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return fallback, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("store: read settings: %w", err)
+	}
+	var f storedSettings
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&f); err != nil {
+		return 0, fmt.Errorf("store: parse settings: %w", err)
+	}
+	if f.Schema != settingsSchema {
+		return 0, fmt.Errorf("store: settings schema %q, want %q", f.Schema, settingsSchema)
+	}
+	if f.SampleRetentionHours < 1 || f.SampleRetentionHours > 8760 {
+		return 0, fmt.Errorf("store: sample_retention_hours must be 1 to 8760")
+	}
+	return time.Duration(f.SampleRetentionHours) * time.Hour, nil
+}
+
+func saveSampleRetention(path string, d time.Duration) error {
+	data, err := json.MarshalIndent(storedSettings{
+		Schema:               settingsSchema,
+		SampleRetentionHours: int(d / time.Hour),
+	}, "", "  ")
+	if err != nil {
+		return fmt.Errorf("store: encode settings: %w", err)
+	}
+	if err := writeAtomic(path, data, 0o600); err != nil {
+		return fmt.Errorf("store: write settings: %w", err)
+	}
+	return nil
 }
 
 func openSamples(dir string) (*sql.DB, error) {
@@ -466,6 +726,8 @@ func (s *Store) SetProjectAccess(id string, grants []AccessGrant) error {
 }
 
 func (s *Store) DeleteProject(id string) error {
+	s.reportMu.Lock()
+	defer s.reportMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -501,7 +763,7 @@ func (s *Store) DeleteProject(id string) error {
 		}
 		return err
 	}
-	if _, err := s.db.Exec(`DELETE FROM samples WHERE project_id = ?`, id); err != nil {
+	if _, err := s.db.Exec(`DELETE FROM samples WHERE project_id IN (?, ?)`, id, hostSamplePrefix+id); err != nil {
 		return fmt.Errorf("store: delete samples: %w", err)
 	}
 	if err := os.Remove(s.protectPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -686,11 +948,15 @@ func (s *Store) RecordReport(projectID, keyID string, d info.DeviceInfo, now tim
 	at := now.UTC()
 	collected := d.CollectedAt.UTC()
 	prevReport, prevLast, prevUsed := proj.Report, proj.LastReportAt, key.LastUsedAt
-	prevOutage, prevKind := proj.LastOutage, proj.Kind
+	prevOutage, prevKind, prevHostUUID := proj.LastOutage, proj.Kind, proj.HostUUID
 	prevHistory, prevTimes := proj.History, proj.HistoryTimes
 	if proj.Kind == "" {
 		proj.Kind = d.Kind
 	}
+	if d.HostUUID != "" && proj.Kind == "diy-host" {
+		proj.HostUUID = d.HostUUID
+	}
+	hostKey := s.hostKeyForProject(proj)
 	latest := proj.Report == nil || !collected.Before(proj.Report.CollectedAt)
 	if latest {
 		stored := d
@@ -708,7 +974,7 @@ func (s *Store) RecordReport(projectID, keyID string, d info.DeviceInfo, now tim
 	restore := func() {
 		s.mu.Lock()
 		proj.Report, proj.LastReportAt, key.LastUsedAt = prevReport, prevLast, prevUsed
-		proj.LastOutage, proj.Kind = prevOutage, prevKind
+		proj.LastOutage, proj.Kind, proj.HostUUID = prevOutage, prevKind, prevHostUUID
 		proj.History, proj.HistoryTimes = prevHistory, prevTimes
 		s.mu.Unlock()
 	}
@@ -718,7 +984,8 @@ func (s *Store) RecordReport(projectID, keyID string, d info.DeviceInfo, now tim
 		restore()
 		return fmt.Errorf("store: begin sample write: %w", err)
 	}
-	if err := s.insertSamples(tx, projectID, samples, at); err != nil {
+	inserted, err := s.insertSamples(tx, projectID, hostKey, samples, at)
+	if err != nil {
 		tx.Rollback()
 		restore()
 		return err
@@ -753,36 +1020,159 @@ func (s *Store) RecordReport(projectID, keyID string, d info.DeviceInfo, now tim
 
 	s.mu.Lock()
 	if current, still := s.projects[projectID]; still && current == proj {
-		for _, sample := range samples {
-			proj.History, proj.HistoryTimes = appendHistory(
-				proj.History, proj.HistoryTimes, sample.metrics, sample.at, s.opts.MaxHistory)
+		if proj.Baseline == nil {
+			proj.Baseline = make(map[string]float64)
+		}
+		hostProject := ""
+		if hostKey != "" {
+			hostProject = hostSamplePrefix + hostKey
+		}
+		for _, sample := range inserted {
+			if hostProject != "" && sample.projectID == hostProject {
+				for _, target := range s.projects {
+					if s.hostKeyForProject(target) != hostKey {
+						continue
+					}
+					if target.Baseline == nil {
+						target.Baseline = make(map[string]float64)
+					}
+					target.History, target.HistoryTimes = appendHistory(
+						target.History, target.HistoryTimes, target.Baseline, sample.metrics, sample.at, s.opts.MaxHistory)
+				}
+				continue
+			}
+			if sample.projectID == projectID {
+				proj.History, proj.HistoryTimes = appendHistory(
+					proj.History, proj.HistoryTimes, proj.Baseline, sample.metrics, sample.at, s.opts.MaxHistory)
+			}
 		}
 	}
 	s.mu.Unlock()
 	return nil
 }
 
-func (s *Store) insertSamples(tx *sql.Tx, projectID string, samples []reportSample, received time.Time) error {
+// insertSamples splits machine-wide metrics into the host series, filters
+// change-only totals, and returns the rows that were actually written so the
+// in-memory history matches SQLite.
+func (s *Store) insertSamples(tx *sql.Tx, projectID, hostKey string, samples []reportSample, received time.Time) ([]sampleWrite, error) {
 	stmt, err := tx.Prepare(`INSERT INTO samples (project_id, collected_at, metric, value)
 VALUES (?, ?, ?, ?)
 ON CONFLICT(project_id, metric, collected_at) DO UPDATE SET value = excluded.value`)
 	if err != nil {
-		return fmt.Errorf("store: prepare sample insert: %w", err)
+		return nil, fmt.Errorf("store: prepare sample insert: %w", err)
 	}
 	defer stmt.Close()
-	for _, sample := range samples {
-		ts := sample.at.UnixNano()
-		for metric, value := range sample.metrics {
-			if _, err := stmt.Exec(projectID, ts, metric, value); err != nil {
+	hostProject := ""
+	if hostKey != "" {
+		hostProject = hostSamplePrefix + hostKey
+	}
+	var inserted []sampleWrite
+	write := func(target string, at time.Time, metrics map[string]float64) error {
+		if len(metrics) == 0 {
+			return nil
+		}
+		ts := at.UnixNano()
+		for metric, value := range metrics {
+			if _, err := stmt.Exec(target, ts, metric, value); err != nil {
 				return fmt.Errorf("store: insert sample: %w", err)
 			}
 		}
+		inserted = append(inserted, sampleWrite{projectID: target, at: at, metrics: metrics})
+		return nil
 	}
-	cutoff := received.Add(-s.opts.SampleRetention).UnixNano()
-	if _, err := tx.Exec(`DELETE FROM samples WHERE collected_at < ?`, cutoff); err != nil {
-		return fmt.Errorf("store: prune samples: %w", err)
+	for _, sample := range samples {
+		projectMetrics, hostSampleMetrics := splitHostMetrics(sample.metrics, hostProject != "")
+		projectMetrics, err = filterChangeOnly(tx, projectID, sample.at, projectMetrics)
+		if err != nil {
+			return nil, err
+		}
+		if err := write(projectID, sample.at, projectMetrics); err != nil {
+			return nil, err
+		}
+		if hostProject != "" {
+			hostAt := hostSampleBucketTime(sample.at)
+			hostSampleMetrics, err = filterChangeOnly(tx, hostProject, hostAt, hostSampleMetrics)
+			if err != nil {
+				return nil, err
+			}
+			if err := write(hostProject, hostAt, hostSampleMetrics); err != nil {
+				return nil, err
+			}
+		}
 	}
-	return nil
+	projectCutoff := received.Add(-s.SampleRetention()).UnixNano()
+	hostCutoff := received.Add(-s.SampleRetention() - hostSampleBucket).UnixNano()
+	for _, q := range []struct {
+		query string
+		cut   int64
+	}{
+		{`DELETE FROM samples WHERE collected_at < ? AND project_id NOT LIKE 'host:%'`, projectCutoff},
+		{`DELETE FROM samples WHERE collected_at < ? AND project_id LIKE 'host:%'`, hostCutoff},
+	} {
+		if _, err := tx.Exec(q.query, q.cut); err != nil {
+			return nil, fmt.Errorf("store: prune samples: %w", err)
+		}
+	}
+	return inserted, nil
+}
+
+func splitHostMetrics(metrics map[string]float64, split bool) (project, host map[string]float64) {
+	project = make(map[string]float64, len(metrics))
+	if split {
+		host = make(map[string]float64, len(metrics))
+	}
+	for key, value := range metrics {
+		if split && hostMetrics[key] {
+			host[key] = value
+		} else {
+			project[key] = value
+		}
+	}
+	return project, host
+}
+
+func filterChangeOnly(tx *sql.Tx, projectID string, at time.Time, metrics map[string]float64) (map[string]float64, error) {
+	if len(metrics) == 0 {
+		return metrics, nil
+	}
+	out := make(map[string]float64, len(metrics))
+	for key, value := range metrics {
+		if changeOnlyMetrics[key] {
+			var previous float64
+			err := tx.QueryRow(`SELECT value FROM samples
+WHERE project_id = ? AND metric = ? AND collected_at <= ? ORDER BY collected_at DESC LIMIT 1`,
+				projectID, key, at.UnixNano()).Scan(&previous)
+			switch {
+			case err == nil && previous == value:
+				continue
+			case err != nil && !errors.Is(err, sql.ErrNoRows):
+				return nil, fmt.Errorf("store: read previous sample: %w", err)
+			}
+		}
+		out[key] = value
+	}
+	return out, nil
+}
+
+func hostSampleBucketTime(at time.Time) time.Time {
+	return at.UTC().Truncate(hostSampleBucket)
+}
+
+// hostKeyForProject returns the admin-controlled host series key. A host
+// project owns its own series; a deployment shares the series of the host it
+// was assigned to. A client-supplied host_uuid never selects another host.
+func (s *Store) hostKeyForProject(proj *Project) string {
+	if proj.Kind == "diy-host" {
+		return proj.ID
+	}
+	if proj.HostID == "" {
+		return ""
+	}
+	host := s.projects[proj.HostID]
+	if host == nil || host.Kind != "diy-host" {
+		return ""
+	}
+	return host.ID
 }
 
 // Audit records a security event. Callers pass identifiers, never secrets.
@@ -844,26 +1234,52 @@ func (s *Store) SetHostInstall(projectID string, install *HostInstall) error {
 }
 
 // SetHost assigns or clears the host of a deployment. An empty host is valid
-// for manually imported deployments.
+// for manually imported deployments. The history is reloaded so a link change
+// immediately shows the new host's series and drops the old one.
 func (s *Store) SetHost(projectID, hostID string) error {
+	s.reportMu.Lock()
+	defer s.reportMu.Unlock()
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	proj, ok := s.projects[projectID]
 	if !ok {
+		s.mu.Unlock()
 		return ErrNotFound
 	}
 	if hostID != "" {
 		host, ok := s.projects[hostID]
 		if !ok || host.Kind != "diy-host" {
+			s.mu.Unlock()
 			return fmt.Errorf("%w: host not found", ErrInvalid)
 		}
 	}
-	old := proj.HostID
+	oldHost := proj.HostID
+	oldHistory, oldTimes, oldBaseline := proj.History, proj.HistoryTimes, proj.Baseline
 	proj.HostID = hostID
 	if err := s.saveLocked(); err != nil {
-		proj.HostID = old
+		proj.HostID = oldHost
+		s.mu.Unlock()
 		return err
 	}
+	hostKey := s.hostKeyForProject(proj)
+	s.mu.Unlock()
+
+	history, times, baseline, err := s.projectHistoryFor(projectID, hostKey)
+	if err != nil {
+		s.mu.Lock()
+		proj.HostID, proj.History, proj.HistoryTimes, proj.Baseline = oldHost, oldHistory, oldTimes, oldBaseline
+		saveErr := s.saveLocked()
+		s.mu.Unlock()
+		if saveErr != nil {
+			return fmt.Errorf("%w (restore host: %v)", err, saveErr)
+		}
+		return err
+	}
+	s.mu.Lock()
+	if current, ok := s.projects[projectID]; ok && current == proj {
+		proj.History, proj.HistoryTimes, proj.Baseline = history, times, baseline
+	}
+	s.mu.Unlock()
 	return nil
 }
 
@@ -1037,28 +1453,99 @@ func copyReportFile(src, dst string) error {
 
 func (s *Store) loadSamples() error {
 	for _, proj := range s.projects {
-		history, times, err := s.queryHistory(proj.ID, s.opts.MaxHistory)
+		history, times, baseline, err := s.projectHistory(proj)
 		if err != nil {
 			return fmt.Errorf("store: load samples for %s: %w", proj.ID, err)
 		}
-		proj.History, proj.HistoryTimes = history, times
+		proj.History, proj.HistoryTimes, proj.Baseline = history, times, baseline
 	}
 	return nil
 }
 
-// queryHistory returns the newest limit timestamps, oldest first, with every
-// metric recorded at each timestamp. The window function keeps the limit
-// per timestamp rather than per row, so a sample set stays aligned.
+func (s *Store) projectHistory(proj *Project) ([]map[string]float64, []time.Time, map[string]float64, error) {
+	return s.projectHistoryFor(proj.ID, s.hostKeyForProject(proj))
+}
+
+func (s *Store) projectHistoryFor(projectID, hostKey string) ([]map[string]float64, []time.Time, map[string]float64, error) {
+	hostProject := ""
+	if hostKey != "" {
+		hostProject = hostSamplePrefix + hostKey
+	}
+	history, times, err := s.queryHistoryHost(projectID, hostProject, s.opts.MaxHistory)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	baseline := make(map[string]float64)
+	if len(times) > 0 {
+		baseline, err = s.queryBaseline(projectID, hostProject, times[0])
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return history, times, baseline, nil
+}
+
+func (s *Store) queryBaseline(projectID, hostProject string, before time.Time) (map[string]float64, error) {
+	query := `
+SELECT metric, value FROM (
+	SELECT metric, value,
+	       row_number() OVER (PARTITION BY metric ORDER BY collected_at DESC) AS rn
+	FROM samples
+	WHERE project_id IN (?, ?) AND collected_at < ? AND metric IN (?, ?, ?, ?, ?, ?)
+) WHERE rn = 1`
+	args := []any{
+		projectID, hostProject, before.UnixNano(),
+		changeOnlyMetricNames[0], changeOnlyMetricNames[1], changeOnlyMetricNames[2],
+		changeOnlyMetricNames[3], changeOnlyMetricNames[4], changeOnlyMetricNames[5],
+	}
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]float64, len(changeOnlyMetricNames))
+	for rows.Next() {
+		var metric string
+		var value float64
+		if err := rows.Scan(&metric, &value); err != nil {
+			return nil, err
+		}
+		out[metric] = value
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (s *Store) queryHistory(projectID string, limit int) ([]map[string]float64, []time.Time, error) {
+	return s.queryHistoryHost(projectID, "", limit)
+}
+
+// queryHistoryHost returns the newest limit timestamps, oldest first, with
+// every metric recorded at each timestamp. Host samples are merged into the
+// project view so shared metrics remain visible on every deployment.
+func (s *Store) queryHistoryHost(projectID, hostProject string, limit int) ([]map[string]float64, []time.Time, error) {
 	if limit <= 0 {
 		return nil, nil, nil
 	}
-	rows, err := s.db.Query(`
+	query := `
 SELECT collected_at, metric, value FROM (
 	SELECT collected_at, metric, value,
 	       dense_rank() OVER (ORDER BY collected_at DESC) AS rn
 	FROM samples WHERE project_id = ?
-) WHERE rn <= ? ORDER BY collected_at ASC`, projectID, limit)
+) WHERE rn <= ? ORDER BY collected_at ASC`
+	args := []any{projectID, limit}
+	if hostProject != "" {
+		query = `
+SELECT collected_at, metric, value FROM (
+	SELECT collected_at, metric, value,
+	       dense_rank() OVER (ORDER BY collected_at DESC) AS rn
+	FROM samples WHERE project_id IN (?, ?)
+) WHERE rn <= ? ORDER BY collected_at ASC`
+		args = []any{projectID, hostProject, limit}
+	}
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1093,10 +1580,15 @@ SELECT collected_at, metric, value FROM (
 	return out, times, nil
 }
 
-func appendHistory(history []map[string]float64, times []time.Time, sample map[string]float64, at time.Time, max int) ([]map[string]float64, []time.Time) {
+func appendHistory(history []map[string]float64, times []time.Time, baseline map[string]float64, sample map[string]float64, at time.Time, max int) ([]map[string]float64, []time.Time) {
 	for i := range times {
 		if times[i].Equal(at) {
-			history[i] = sample
+			if history[i] == nil {
+				history[i] = make(map[string]float64, len(sample))
+			}
+			for key, value := range sample {
+				history[i][key] = value
+			}
 			return history, times
 		}
 	}
@@ -1106,15 +1598,39 @@ func appendHistory(history []map[string]float64, times []time.Time, sample map[s
 	}
 	history = append(history, nil)
 	copy(history[idx+1:], history[idx:])
-	history[idx] = sample
+	stored := make(map[string]float64, len(sample))
+	for key, value := range sample {
+		stored[key] = value
+	}
+	history[idx] = stored
 	times = append(times, time.Time{})
 	copy(times[idx+1:], times[idx:])
 	times[idx] = at
 	if max > 0 && len(history) > max {
+		for _, removed := range history[:len(history)-max] {
+			for key, value := range removed {
+				if changeOnlyMetrics[key] && baseline != nil {
+					baseline[key] = value
+				}
+			}
+		}
 		history = history[len(history)-max:]
 		times = times[len(times)-max:]
 	}
 	return history, times
+}
+
+func trimHistoryBefore(history []map[string]float64, times []time.Time, baseline map[string]float64, cutoff time.Time) ([]map[string]float64, []time.Time) {
+	first := 0
+	for first < len(times) && times[first].Before(cutoff) {
+		for key, value := range history[first] {
+			if changeOnlyMetrics[key] && baseline != nil {
+				baseline[key] = value
+			}
+		}
+		first++
+	}
+	return history[first:], times[first:]
 }
 
 func (s *Store) reportPath(id string) string {
@@ -1139,6 +1655,10 @@ func (p *Project) view() ProjectView {
 		history[i] = cp
 	}
 	times := append([]time.Time(nil), p.HistoryTimes...)
+	baseline := make(map[string]float64, len(p.Baseline))
+	for key, value := range p.Baseline {
+		baseline[key] = value
+	}
 	var outage *info.Outage
 	if p.LastOutage != nil {
 		cp := *p.LastOutage
@@ -1149,6 +1669,7 @@ func (p *Project) view() ProjectView {
 		Name:         p.Name,
 		Kind:         kind,
 		HostID:       p.HostID,
+		HostUUID:     p.HostUUID,
 		HostInstall:  copyHostInstall(p.HostInstall),
 		CreatedAt:    p.CreatedAt,
 		Keys:         keys,
@@ -1157,6 +1678,7 @@ func (p *Project) view() ProjectView {
 		Report:       p.Report,
 		History:      history,
 		HistoryTimes: times,
+		Baseline:     baseline,
 		LastOutage:   outage,
 	}
 }
@@ -1242,7 +1764,7 @@ type reportSample struct {
 
 // reportSamples returns the buffered samples plus the current report, ordered
 // oldest first. The current report wins if it shares a timestamp with a
-// buffered sample because it is appended last and appendHistory replaces by
+// buffered sample because it is appended last and appendHistory merges by
 // timestamp.
 func reportSamples(d info.DeviceInfo) []reportSample {
 	out := make([]reportSample, 0, len(d.Samples)+1)

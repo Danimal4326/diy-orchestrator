@@ -25,6 +25,7 @@ agent has no flags. Its env file carries:
 | `DIY_HOST_INTERVAL` | report and control interval, default 5 seconds |
 | `DIY_HOST_STATE_DIR` | agent state directory |
 | `DIY_HOST_HOSTNAME` | optional reported name |
+| `DIY_HOST_UUID` | optional stable host id; defaults to `/etc/machine-id` |
 | `DIY_HOST_CA` | optional private CA bundle |
 | `DIY_HOST_ALLOW_PLAINTEXT` | allow a non-loopback plaintext endpoint |
 

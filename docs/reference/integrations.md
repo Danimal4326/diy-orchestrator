@@ -255,15 +255,20 @@ Plugin code is trusted local code. It runs as the orchestrator user with the
 same filesystem and network access; there is no sandbox yet. Only install
 manifests and binaries you trust.
 
-The six original adapters ship as manifests in `integrations/manifests`.
-diy-switch, diy-phone and diy-host are manifest-only. diy-port, diy-key and
-diy-sdwan add sidecars (`cmd/diy-port-plugin`, `cmd/diy-key-plugin`,
-`cmd/diy-sdwan-plugin`) for their custom views. Copy each sidecar into its
-manifest directory and point `DIY_ORCH_INTEGRATION_DIR` at the parent. The Go packages
-remain only as libraries for those sidecars and the tests; neither the
-orchestrator server nor the host agent links them. The host agent receives the
-install descriptor with each `host.deploy` command and validates it before
-fetching the installer.
+The seven built-in adapters ship as manifests in `integrations/manifests`.
+diy-switch, diy-phone, diy-host and diy-inference are manifest-only. diy-port,
+diy-key and diy-sdwan add sidecars (`cmd/diy-port-plugin`,
+`cmd/diy-key-plugin`, `cmd/diy-sdwan-plugin`) for their custom views. Copy each
+sidecar into its manifest directory and point `DIY_ORCH_INTEGRATION_DIR` at the
+parent. The Go packages remain only as libraries for those sidecars and the
+tests; neither the orchestrator server nor the host agent links them. The host
+agent receives the install descriptor with each `host.deploy` command and
+validates it before fetching the installer.
+
+`diy-inference` has no installer in the orchestrator: it is a host service with
+its own installers. Create a manual/import project for it, copy its report and
+control keys into the daemon environment, and the daemon's own agent supplies
+the `inference.restart` and `inference.reboot` actions.
 
 ## Limits
 

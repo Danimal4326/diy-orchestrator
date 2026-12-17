@@ -11,7 +11,7 @@ DIY_ORCH_TRUSTED_PROXIES=127.0.0.1/32
 DIY_ORCH_STATE_DIR=/var/lib/diy-orchestrator
 ```
 
-`packaging/caddy/Caddyfile.example` is a minimal Caddy front end. Set the OIDC
+`deploy/caddy/Caddyfile.example` is a minimal Caddy front end. Set the OIDC
 redirect URL to the HTTPS callback and add host agents with the HTTPS endpoint.
 The proxy must overwrite `X-Forwarded-For`, not append to a client-supplied
 value. The orchestrator trusts forwarding headers only from the CIDRs in

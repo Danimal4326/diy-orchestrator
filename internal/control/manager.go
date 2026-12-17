@@ -56,6 +56,7 @@ var (
 	ErrInvalidParams   = errors.New("control: invalid parameters")
 	ErrConfirmation    = errors.New("control: destructive action requires confirmation")
 	ErrQueueFull       = errors.New("control: command queue is full")
+	ErrTooManyWaiters  = errors.New("control: too many command waiters")
 	ErrNotFound        = errors.New("control: command not found")
 	ErrNotDelivered    = errors.New("control: command is not delivered")
 	ErrInFlight        = errors.New("control: command is already in flight")
@@ -78,6 +79,8 @@ type Manager struct {
 	commands      map[string]*Command
 	byProject     map[string][]string
 	maxPerProject int
+	maxWaiters    int
+	waiters       map[string]int
 	lease         time.Duration
 	maxAttempts   int
 	pendingTTL    time.Duration
@@ -93,6 +96,8 @@ func New(audit func(string, map[string]any)) *Manager {
 		commands:      make(map[string]*Command),
 		byProject:     make(map[string][]string),
 		maxPerProject: 50,
+		maxWaiters:    4,
+		waiters:       make(map[string]int),
 		lease:         60 * time.Second,
 		maxAttempts:   3,
 		pendingTTL:    10 * time.Minute,
@@ -280,6 +285,80 @@ func (m *Manager) WaitNext(ctx context.Context, projectID string, timeout time.D
 	}
 }
 
+// WaitReady waits until a command can be claimed, without marking it
+// delivered. The caller re-authenticates and then calls Next, so a revoked key
+// or a deleted project cannot receive a command while its request is parked.
+// At most four requests may wait on one project at once.
+func (m *Manager) WaitReady(ctx context.Context, projectID string, timeout time.Duration) (bool, error) {
+	if timeout <= 0 {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.sweepLocked(m.now())
+		return m.deliverableLocked(projectID), nil
+	}
+	m.mu.Lock()
+	m.sweepLocked(m.now())
+	if m.deliverableLocked(projectID) {
+		m.mu.Unlock()
+		return true, nil
+	}
+	if m.maxWaiters > 0 && m.waiters[projectID] >= m.maxWaiters {
+		m.mu.Unlock()
+		return false, ErrTooManyWaiters
+	}
+	m.waiters[projectID]++
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.waiters[projectID]--
+		if m.waiters[projectID] <= 0 {
+			delete(m.waiters, projectID)
+		}
+		m.mu.Unlock()
+	}()
+
+	deadline := time.Now().Add(timeout)
+	for {
+		m.mu.Lock()
+		m.sweepLocked(m.now())
+		if m.deliverableLocked(projectID) {
+			m.mu.Unlock()
+			return true, nil
+		}
+		ch := m.notify
+		m.mu.Unlock()
+
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false, nil
+		}
+		timer := time.NewTimer(remaining)
+		select {
+		case <-ch:
+			timer.Stop()
+		case <-timer.C:
+			return false, nil
+		case <-ctx.Done():
+			timer.Stop()
+			return false, nil
+		}
+	}
+}
+
+func (m *Manager) deliverableLocked(projectID string) bool {
+	for _, id := range m.byProject[projectID] {
+		if m.commands[id].Status == StatusDelivered {
+			return false
+		}
+	}
+	for _, id := range m.byProject[projectID] {
+		if m.commands[id].Status == StatusPending {
+			return true
+		}
+	}
+	return false
+}
+
 // Result completes a delivered command. A repeat result for a completed
 // command is idempotent.
 func (m *Manager) Result(projectID, commandID, status string, result map[string]any, errMsg string) (Command, error) {
@@ -319,6 +398,7 @@ func (m *Manager) Result(projectID, commandID, status string, result map[string]
 		"project_id": projectID, "command_id": commandID, "action": cmd.Action,
 		"status": status,
 	})
+	m.broadcastLocked()
 	return adminCopy(cmd), nil
 }
 

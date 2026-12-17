@@ -57,9 +57,9 @@ A deployment is one enrolled daemon. The store and the admin API still call that
 record a project; the UI calls it a deployment.
 
 1. Open `/deployments` and choose **New deployment**.
-2. Choose the project: diy-port, diy-key, diy-switch, diy-sdwan, diy-phone or
-   Other. Each card carries Quick, Manual and Import; Details opens the project
-   page with its requirements and setup guide.
+2. Choose the project: diy-port, diy-key, diy-switch, diy-sdwan, diy-phone,
+   diy-inference or Other. Each card carries Quick, Manual and Import; Details
+   opens the project page with its requirements and setup guide.
 3. Choose a method:
    - **Quick install**: available where a one-command bootstrap exists
      (diy-port today). Enter a deployment name, the Protect console address and
@@ -128,11 +128,11 @@ The command fetched from `GET /install/diy-port.sh` does the exchange, clones
 
     /etc/diy-port/orchestrator-<name>.env   0600
 
-with `DIY_ORCHESTRATOR_ENDPOINT`, `DIY_ORCHESTRATOR_COMMANDS_ENDPOINT`,
-`DIY_ORCHESTRATOR_KEY`, `DIY_ORCHESTRATOR_CONTROL_KEY`,
-`DIY_ORCHESTRATOR_INTERVAL` and optionally `DIY_ORCHESTRATOR_CA`, then adds a
-systemd drop-in that loads the file and restarts the instance. It never prints a
-key. The script is public and contains no secret.
+with `DIYPORT_ORCHESTRATOR_ENDPOINT`, `DIYPORT_ORCHESTRATOR_COMMANDS_ENDPOINT`,
+`DIYPORT_ORCHESTRATOR_KEY`, `DIYPORT_ORCHESTRATOR_CONTROL_KEY`,
+`DIYPORT_ORCHESTRATOR_INTERVAL` and optionally `DIYPORT_ORCHESTRATOR_CA`, then
+adds a systemd drop-in that loads the file and restarts the instance. It never
+prints a key. The script is public and contains no secret.
 
 The token exchange is only safe over TLS. Over plaintext the server answers
 only loopback, private, link-local and CGNAT clients unless the operator passes
@@ -277,6 +277,7 @@ Agents should treat `unknown_integration` as permanent until reconfigured and
       "schema": "diy.info/v1",
       "collected_at": "2026-12-02T16:15:10Z",
       "kind": "diy-key",
+      "host_uuid": "6f0d6d9a2d7c4f1e8b3a5c9e0f2a7b6c",
       "instance": {
         "id": "hallway-key",
         "name": "hallway-key",
@@ -317,6 +318,7 @@ Agents should treat `unknown_integration` as permanent until reconfigured and
 | `schema` | string | yes | Must be `diy.info/v1` |
 | `collected_at` | RFC 3339 | no | Defaults to receive time |
 | `kind` | string | yes | `diy-key`, `diy-port`, `diy-sdwan` or another label |
+| `host_uuid` | string | no | Stable identifier reported by `diy-host`. Deployments share host metrics through their admin-assigned host, not through an arbitrary report UUID |
 | `instance.id` | string | yes | Stable id inside the project |
 | `instance.name` | string | no | Display name; falls back to the project name |
 | `instance.model` | string | no | Shown in the project view |
@@ -552,7 +554,7 @@ Agent endpoints:
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| GET | `/api/v1/commands` | control key | Fetch the next pending command, or `204` |
+| GET | `/api/v1/commands` | control key | Fetch the next pending command, or `204`; optional `?wait=25s` long-poll |
 | POST | `/api/v1/commands/{id}/result` | control key | Post `succeeded` or `failed` |
 
 Admin endpoints, behind a local administrator session or OIDC, plus CSRF:
@@ -568,6 +570,11 @@ or unloaded integration with `unknown_integration` or `integration_not_loaded`.
 `GET /api/v1/commands` returns 503 with `Retry-After` while the kind is
 unloaded; the agent should back off and keep its key. Deleting the project
 remains available for cleanup.
+
+`wait` accepts a duration or seconds and is capped at 25 seconds. At most four
+requests may wait for one project; another gets `429` with `Retry-After: 1`.
+Before claiming a command after a wait, the server re-checks the control key,
+expiry, project kind and integration state. An idle timeout returns `204`.
 
 Capabilities are advertised in the report (`capabilities`), and the
 orchestrator only accepts advertised actions. Commands are held in memory only;
@@ -643,8 +650,14 @@ What the implementation does:
   and session key `0600`. Atomic writes with `fsync`.
 - **Sample history**: the last 120 report samples per project are kept in
   memory and restored from SQLite on startup, so the CPU/RAM/DISK curves
-  survive a restart. Raw rows are pruned after `DIY_ORCH_SAMPLE_RETENTION` (7 days by
-  default).
+  survive a restart. Raw rows are pruned after the runtime retention setting
+  (7 days by default); the Settings page writes that value to `settings.json`.
+  A `diy-host` project stores its host metrics once; deployments assigned to
+  that host through Settings merge the same series. The agent's `host_uuid`
+  identifies the host project but does not let a report select another host's
+  series. Totals such as `mem.total_bytes`, `storage.total_bytes`,
+  `cameras.total`, `sites.total`, `peers.total` and `ports.total` are written
+  only when the value changes.
 
 Out of scope for v1:
 

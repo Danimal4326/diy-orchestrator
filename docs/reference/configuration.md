@@ -20,7 +20,7 @@ a stale shell variable cannot change a configured instance.
 | `DIY_ORCH_REPORT_RATE` | `60` | Reports per minute per key |
 | `DIY_ORCH_KEY_TTL` | `2160h` | Default API key lifetime |
 | `DIY_ORCH_KEY_RENEW_WINDOW` | `720h` | Extend a key when it is within this window of expiry; must be shorter than the TTL |
-| `DIY_ORCH_SAMPLE_RETENTION` | `168h` | How long raw metric samples stay in `orchestrator.db` |
+| `DIY_ORCH_SAMPLE_RETENTION` | `168h` | Initial sample-retention window. A value saved from Settings in `settings.json` overrides it at startup |
 | `DIY_ORCH_AUDIT_MAX_BYTES` | `16777216` | Rotate `audit.jsonl` at this size; five old files are kept |
 | `DIY_ORCH_HOST_BIN_DIR` | empty | Directory of `diy-host` release assets |
 | `DIY_ORCH_INTEGRATION_DIR` | empty | Directory of integration manifests |
@@ -49,7 +49,8 @@ All files are 0600 inside a 0700 directory:
 - `projects.json`: project registry and key digests.
 - `reports/<project-id>.json`: latest report.
 - `orchestrator.db`: SQLite sample history (WAL, with `-wal` and `-shm`). Raw
-  samples are pruned after `DIY_ORCH_SAMPLE_RETENTION`.
+  samples are pruned after the retention window.
+- `settings.json`: runtime sample retention saved by the Settings page.
 - `protect/<project-id>.json`: optional Protect console API key and TLS choice.
 - `auth.json`: local users, groups, OIDC links and sessions.
 - `alerts.json`: alert history and webhook lifecycle.

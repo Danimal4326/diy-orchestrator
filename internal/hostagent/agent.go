@@ -58,6 +58,7 @@ type Config struct {
 	ReportKey       string
 	ControlKey      string
 	Hostname        string
+	HostUUID        string
 	Version         string
 	Address         string
 	Interval        time.Duration
@@ -84,6 +85,7 @@ type Agent struct {
 	reportKey    string
 	controlKey   string
 	hostname     string
+	hostUUID     string
 	version      string
 	address      string
 	stateDir     string
@@ -263,6 +265,7 @@ func New(cfg Config) (*Agent, error) {
 		reportKey:    strings.TrimSpace(cfg.ReportKey),
 		controlKey:   strings.TrimSpace(cfg.ControlKey),
 		hostname:     strings.TrimSpace(cfg.Hostname),
+		hostUUID:     strings.TrimSpace(cfg.HostUUID),
 		version:      version,
 		address:      cfg.Address,
 		stateDir:     cfg.StateDir,
@@ -501,8 +504,19 @@ func (a *Agent) controlLoop(ctx context.Context) {
 		// idle pause bounds the next poll without making a queued command wait.
 		wait := time.Second
 		if err != nil {
-			a.logf("control poll failed: %v; retrying in %s", err, a.control)
 			wait = a.control
+			var se *statusError
+			if errors.As(err, &se) {
+				switch {
+				case se.RetryAfter > 0:
+					wait = se.RetryAfter
+				case se.Code == http.StatusUnauthorized || se.Code == http.StatusForbidden:
+					wait = 5 * time.Minute
+				case se.Code == http.StatusUnprocessableEntity:
+					wait = 60 * time.Second
+				}
+			}
+			a.logf("control poll failed: %v; retrying in %s", err, wait)
 		}
 		if !a.wait(ctx, wait, a.wakeControl) {
 			return
@@ -734,6 +748,7 @@ func (a *Agent) buildReport(now time.Time, stats Stats, collectErr error) info.D
 		Schema:      info.SchemaV1,
 		CollectedAt: now,
 		Kind:        "diy-host",
+		HostUUID:    a.hostUUID,
 		Instance: info.Instance{
 			ID:            a.hostname,
 			Name:          a.hostname,

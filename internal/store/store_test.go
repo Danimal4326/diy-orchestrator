@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -798,5 +799,546 @@ func TestOlderReportDoesNotRefreshLiveness(t *testing.T) {
 	}
 	if again.Report == nil || !again.Report.CollectedAt.Equal(now) {
 		t.Fatalf("older report replaced the stored report: %+v", again.Report)
+	}
+}
+
+func TestChangeOnlyTotalsAreWrittenOnChange(t *testing.T) {
+	s, _ := openTest(t, time.Hour)
+	project, _, err := s.CreateProject("port", "diy-port", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	values := []float64{9, 9, 10}
+	memTotals := []float64{100, 100, 101}
+	for i, cameras := range values {
+		at := now.Add(time.Duration(i) * 10 * time.Second)
+		d := doc("diy-port")
+		d.CollectedAt = at
+		d.Metrics = []info.Metric{
+			{Key: "cpu.percent", Label: "CPU", Unit: "percent", Value: 12 + float64(i)},
+			{Key: "mem.total_bytes", Label: "Memory total", Unit: "bytes", Value: memTotals[i]},
+			{Key: "storage.total_bytes", Label: "Storage total", Unit: "bytes", Value: 200},
+			{Key: "cameras.total", Label: "Cameras", Unit: "count", Value: cameras},
+			{Key: "sites.total", Label: "Sites", Unit: "count", Value: 4},
+			{Key: "peers.total", Label: "Peers", Unit: "count", Value: 3},
+			{Key: "ports.total", Label: "Ports", Unit: "count", Value: 5},
+			{Key: "cameras.online", Label: "Cameras online", Unit: "count", Value: cameras},
+		}
+		if err := s.RecordReport(project.ID, project.Keys[0].ID, d, at); err != nil {
+			t.Fatalf("RecordReport %d: %v", i, err)
+		}
+	}
+	view, _ := s.Get(project.ID)
+	counts := map[string]int{}
+	for _, sample := range view.History {
+		for key := range sample {
+			counts[key]++
+		}
+	}
+	want := map[string]int{
+		"cpu.percent":         3,
+		"mem.total_bytes":     2,
+		"storage.total_bytes": 1,
+		"cameras.total":       2,
+		"sites.total":         1,
+		"peers.total":         1,
+		"ports.total":         1,
+		"cameras.online":      3,
+	}
+	for key, n := range want {
+		if counts[key] != n {
+			t.Errorf("%s rows = %d, want %d", key, counts[key], n)
+		}
+	}
+}
+
+func TestHostMetricsAreSharedAcrossProjects(t *testing.T) {
+	s, dir := openTest(t, time.Hour)
+	host, _, err := s.CreateProject("host", "diy-host", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyProject, _, err := s.CreateProject("key", "diy-key", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	portProject, _, err := s.CreateProject("port", "diy-port", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetHost(keyProject.ID, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetHost(portProject.ID, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 12, 0, 15, 0, time.UTC)
+	hostReport := doc("diy-host")
+	hostReport.HostUUID = "machine-1"
+	hostReport.CollectedAt = now.Add(-5 * time.Second)
+	hostReport.Metrics = []info.Metric{
+		{Key: "cpu.percent", Label: "CPU", Unit: "percent", Value: 40},
+		{Key: "mem.used_bytes", Label: "Memory used", Unit: "bytes", Value: 900},
+	}
+	if err := s.RecordReport(host.ID, host.Keys[0].ID, hostReport, hostReport.CollectedAt); err != nil {
+		t.Fatal(err)
+	}
+	keyLive, _ := s.Get(keyProject.ID)
+	liveHost := false
+	for _, sample := range keyLive.History {
+		if _, ok := sample["cpu.percent"]; ok {
+			liveHost = true
+		}
+	}
+	if !liveHost {
+		t.Fatal("linked deployment did not see the host sample before reporting itself")
+	}
+	reports := []struct {
+		project ProjectView
+		kind    string
+		extra   info.Metric
+	}{
+		{keyProject, "diy-key", info.Metric{Key: "queue.running", Label: "Queue", Unit: "count", Value: 1}},
+		{portProject, "diy-port", info.Metric{Key: "cameras.online", Label: "Cameras online", Unit: "count", Value: 9}},
+	}
+	for i, item := range reports {
+		at := now.Add(time.Duration(i) * 5 * time.Second)
+		d := doc(item.kind)
+		d.CollectedAt = at
+		d.Metrics = []info.Metric{
+			{Key: "cpu.percent", Label: "CPU", Unit: "percent", Value: 12 + float64(i)},
+			{Key: "mem.used_bytes", Label: "Memory used", Unit: "bytes", Value: 1000 + float64(i)},
+			item.extra,
+		}
+		if err := s.RecordReport(item.project.ID, item.project.Keys[0].ID, d, at); err != nil {
+			t.Fatalf("RecordReport %d: %v", i, err)
+		}
+	}
+	hostSeries := hostSamplePrefix + host.ID
+	for _, metric := range []string{"cpu.percent", "mem.used_bytes"} {
+		var n int
+		if err := s.db.QueryRow(`SELECT count(*) FROM samples WHERE project_id = ? AND metric = ?`, hostSeries, metric).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 {
+			t.Errorf("host metric %s rows = %d, want 1", metric, n)
+		}
+	}
+	hostView, _ := s.Get(host.ID)
+	if hostView.HostUUID != "machine-1" {
+		t.Errorf("host uuid = %q", hostView.HostUUID)
+	}
+	for _, project := range []ProjectView{keyProject, portProject, host} {
+		view, _ := s.Get(project.ID)
+		if project.ID != host.ID && view.HostUUID != "" {
+			t.Errorf("%s host uuid = %q, want empty; children share through HostID", project.Name, view.HostUUID)
+		}
+		found := false
+		for _, sample := range view.History {
+			if _, ok := sample["cpu.percent"]; ok {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s history does not include shared cpu.percent", project.Name)
+		}
+	}
+	attacker, _, err := s.CreateProject("attacker", "diy-port", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attack := doc("diy-port")
+	attack.HostUUID = "machine-1"
+	attack.CollectedAt = now.Add(10 * time.Second)
+	attack.Metrics = []info.Metric{{Key: "cpu.percent", Label: "CPU", Unit: "percent", Value: 99}}
+	if err := s.RecordReport(attacker.ID, attacker.Keys[0].ID, attack, attack.CollectedAt); err != nil {
+		t.Fatal(err)
+	}
+	var cpu float64
+	if err := s.db.QueryRow(`SELECT value FROM samples WHERE project_id = ? AND metric = 'cpu.percent' ORDER BY collected_at DESC LIMIT 1`, hostSeries).Scan(&cpu); err != nil {
+		t.Fatal(err)
+	}
+	if cpu == 99 {
+		t.Fatal("an unlinked project injected its host_uuid into the shared host series")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dir, testPepper, Options{KeyTTL: time.Hour, KeyRenewWindow: time.Hour / 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	view, _ := reopened.Get(keyProject.ID)
+	if view.HostUUID != "" {
+		t.Fatalf("child host uuid did not persist as empty: %q", view.HostUUID)
+	}
+	found := false
+	for _, sample := range view.History {
+		if _, ok := sample["cpu.percent"]; ok {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("shared host history was not reloaded")
+	}
+}
+
+func TestSampleRetentionSettingPersistsAndPrunes(t *testing.T) {
+	s, dir := openTest(t, time.Hour)
+	project, _, err := s.CreateProject("key", "diy-key", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	if err := s.RecordReport(project.ID, project.Keys[0].ID, doc("diy-key"), now); err != nil {
+		t.Fatal(err)
+	}
+	s.now = func() time.Time { return now.Add(2 * time.Hour) }
+	if err := s.SetSampleRetention(time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.SampleRetention(); got != time.Hour {
+		t.Fatalf("retention = %s, want 1h", got)
+	}
+	_, rows, err := s.DatabaseStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("sample rows after prune = %d, want 0", rows)
+	}
+	if view, _ := s.Get(project.ID); len(view.History) != 0 {
+		t.Fatalf("in-memory history after prune = %d samples, want 0", len(view.History))
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dir, testPepper, Options{
+		KeyTTL: time.Hour, KeyRenewWindow: time.Hour / 3, SampleRetention: 3 * time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if got := reopened.SampleRetention(); got != time.Hour {
+		t.Fatalf("persisted retention = %s, want 1h", got)
+	}
+}
+
+func TestHostHistoryMapsAreIndependent(t *testing.T) {
+	s, _ := openTest(t, time.Hour)
+	host, _, err := s.CreateProject("host", "diy-host", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _, err := s.CreateProject("port", "diy-port", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := s.CreateProject("other", "diy-port", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetHost(port.ID, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetHost(other.ID, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	hostReport := doc("diy-host")
+	hostReport.CollectedAt = now
+	hostReport.Metrics = []info.Metric{{Key: "cpu.percent", Label: "CPU", Unit: "percent", Value: 20}}
+	if err := s.RecordReport(host.ID, host.Keys[0].ID, hostReport, now); err != nil {
+		t.Fatal(err)
+	}
+	portReport := doc("diy-port")
+	portReport.CollectedAt = now
+	portReport.Metrics = []info.Metric{{Key: "storage.percent", Label: "Storage", Unit: "percent", Value: 77}}
+	if err := s.RecordReport(port.ID, port.Keys[0].ID, portReport, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range []ProjectView{host, other} {
+		view, _ := s.Get(project.ID)
+		if historyHas(view.History, "storage.percent", 77) {
+			t.Errorf("%s inherited another project's storage.percent", project.Name)
+		}
+	}
+	view, _ := s.Get(port.ID)
+	if !historyHas(view.History, "storage.percent", 77) {
+		t.Fatal("the reporting project lost its own sample")
+	}
+}
+
+func TestChangeOnlyBufferedSamplesUseTheirTimestamp(t *testing.T) {
+	s, _ := openTest(t, time.Hour)
+	host, _, err := s.CreateProject("host", "diy-host", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _, err := s.CreateProject("port", "diy-port", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetHost(port.ID, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	hostReport := doc("diy-host")
+	hostReport.CollectedAt = time.Date(2026, 12, 14, 12, 1, 40, 0, time.UTC)
+	hostReport.Metrics = []info.Metric{{Key: "mem.total_bytes", Label: "Memory total", Unit: "bytes", Value: 16 << 30}}
+	if err := s.RecordReport(host.ID, host.Keys[0].ID, hostReport, hostReport.CollectedAt); err != nil {
+		t.Fatal(err)
+	}
+	report := doc("diy-port")
+	report.CollectedAt = time.Date(2026, 12, 14, 12, 1, 50, 0, time.UTC)
+	report.Metrics = []info.Metric{{Key: "mem.used_bytes", Label: "Memory used", Unit: "bytes", Value: 4 << 30}}
+	report.Samples = []info.Sample{
+		{CollectedAt: time.Date(2026, 12, 14, 12, 0, 50, 0, time.UTC), Metrics: map[string]float64{"mem.total_bytes": 8 << 30}},
+		{CollectedAt: time.Date(2026, 12, 14, 12, 1, 10, 0, time.UTC), Metrics: map[string]float64{"mem.total_bytes": 16 << 30}},
+	}
+	if err := s.RecordReport(port.ID, port.Keys[0].ID, report, report.CollectedAt); err != nil {
+		t.Fatal(err)
+	}
+	bucket := time.Date(2026, 12, 14, 12, 1, 0, 0, time.UTC).UnixNano()
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM samples WHERE project_id = ? AND metric = 'mem.total_bytes' AND collected_at = ?`,
+		hostSamplePrefix+host.ID, bucket).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("buffered total at %s rows = %d, want 1", time.Unix(0, bucket).UTC(), n)
+	}
+}
+
+func TestDeleteDuringReportDoesNotDeadlock(t *testing.T) {
+	s, _ := openTest(t, time.Hour)
+	project, _, err := s.CreateProject("key", "diy-key", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	d := doc("diy-key")
+	d.CollectedAt = now
+	for i := 0; i < 480; i++ {
+		d.Samples = append(d.Samples, info.Sample{
+			CollectedAt: now.Add(-time.Duration(480-i) * time.Minute),
+			Metrics:     map[string]float64{"cpu.percent": float64(i)},
+		})
+	}
+	done := make(chan struct{}, 2)
+	go func() {
+		_ = s.RecordReport(project.ID, project.Keys[0].ID, d, now)
+		done <- struct{}{}
+	}()
+	time.Sleep(time.Millisecond)
+	go func() {
+		_ = s.DeleteProject(project.ID)
+		done <- struct{}{}
+	}()
+	for i := 0; i < 2; i++ {
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("report and delete deadlocked")
+		}
+	}
+}
+
+func TestDeleteHostRemovesHostSamples(t *testing.T) {
+	s, _ := openTest(t, time.Hour)
+	host, _, err := s.CreateProject("host", "diy-host", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	d := doc("diy-host")
+	d.CollectedAt = now
+	d.Metrics = []info.Metric{{Key: "cpu.percent", Label: "CPU", Unit: "percent", Value: 10}}
+	if err := s.RecordReport(host.ID, host.Keys[0].ID, d, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteProject(host.ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM samples WHERE project_id = ?`, hostSamplePrefix+host.ID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("host samples after delete = %d, want 0", n)
+	}
+}
+
+func TestDatabaseStatsReportsMaintenance(t *testing.T) {
+	s, _ := openTest(t, time.Hour)
+	s.vacuuming.Store(true)
+	defer s.vacuuming.Store(false)
+	if _, _, err := s.DatabaseStats(); !errors.Is(err, ErrMaintenance) {
+		t.Fatalf("DatabaseStats error = %v, want ErrMaintenance", err)
+	}
+}
+
+func TestSetHostReloadsSharedHistory(t *testing.T) {
+	s, _ := openTest(t, time.Hour)
+	hostA, _, err := s.CreateProject("host-a", "diy-host", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostB, _, err := s.CreateProject("host-b", "diy-host", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployment, _, err := s.CreateProject("port", "diy-port", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	for _, item := range []struct {
+		project ProjectView
+		cpu     float64
+	}{{hostA, 10}, {hostB, 90}} {
+		d := doc("diy-host")
+		d.CollectedAt = now
+		d.Metrics = []info.Metric{{Key: "cpu.percent", Label: "CPU", Unit: "percent", Value: item.cpu}}
+		if err := s.RecordReport(item.project.ID, item.project.Keys[0].ID, d, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetHost(deployment.ID, hostA.ID); err != nil {
+		t.Fatal(err)
+	}
+	view, _ := s.Get(deployment.ID)
+	if !historyHas(view.History, "cpu.percent", 10) {
+		t.Fatal("linking did not load the existing host history")
+	}
+	if err := s.SetHost(deployment.ID, hostB.ID); err != nil {
+		t.Fatal(err)
+	}
+	view, _ = s.Get(deployment.ID)
+	if !historyHas(view.History, "cpu.percent", 90) {
+		t.Fatal("reassignment did not load the new host history")
+	}
+	if historyHas(view.History, "cpu.percent", 10) {
+		t.Fatal("reassignment kept the old host history")
+	}
+}
+
+func historyHas(history []map[string]float64, key string, want float64) bool {
+	for _, sample := range history {
+		if value, ok := sample[key]; ok && value == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestHostBucketRetentionGrace(t *testing.T) {
+	s, err := Open(t.TempDir(), testPepper, Options{
+		KeyTTL: time.Hour, KeyRenewWindow: time.Hour / 3, SampleRetention: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	host, _, err := s.CreateProject("host", "diy-host", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	received := time.Date(2026, 12, 14, 12, 0, 20, 0, time.UTC)
+	report := doc("diy-host")
+	report.CollectedAt = received
+	report.Samples = []info.Sample{{
+		CollectedAt: time.Date(2026, 12, 14, 11, 0, 25, 0, time.UTC),
+		Metrics:     map[string]float64{"mem.total_bytes": 8 << 30},
+	}}
+	if err := s.RecordReport(host.ID, host.Keys[0].ID, report, received); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM samples WHERE project_id = ? AND metric = 'mem.total_bytes'`,
+		hostSamplePrefix+host.ID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("host bucket row was pruned at the retention boundary: %d", n)
+	}
+}
+
+func TestSetSampleRetentionRollsBackOnPruneFailure(t *testing.T) {
+	s, dir := openTest(t, time.Hour)
+	old := s.SampleRetention()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSampleRetention(2 * time.Hour); err == nil {
+		t.Fatal("SetSampleRetention succeeded with a closed database")
+	}
+	if got := s.SampleRetention(); got != old {
+		t.Fatalf("retention after failed prune = %s, want %s", got, old)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("settings.json was left behind: %v", err)
+	}
+}
+
+func TestBaselineSurvivesHistoryTrim(t *testing.T) {
+	s, dir := openTest(t, time.Hour)
+	project, _, err := s.CreateProject("key", "diy-key", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	for i := 0; i <= 120; i++ {
+		d := doc("diy-key")
+		d.CollectedAt = now.Add(time.Duration(i) * time.Second)
+		d.Metrics = []info.Metric{{Key: "mem.used_bytes", Label: "Memory used", Unit: "bytes", Value: 4 << 30}}
+		if i == 0 {
+			d.Metrics = append(d.Metrics, info.Metric{
+				Key: "mem.total_bytes", Label: "Memory total", Unit: "bytes", Value: 8 << 30,
+			})
+		}
+		if err := s.RecordReport(project.ID, project.Keys[0].ID, d, d.CollectedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	view, _ := s.Get(project.ID)
+	if len(view.History) != 120 {
+		t.Fatalf("history = %d, want 120", len(view.History))
+	}
+	if got := view.Baseline["mem.total_bytes"]; got != 8<<30 {
+		t.Fatalf("baseline = %v, want %v", got, 8<<30)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dir, testPepper, Options{KeyTTL: time.Hour, KeyRenewWindow: time.Hour / 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	view, _ = reopened.Get(project.ID)
+	if got := view.Baseline["mem.total_bytes"]; got != 8<<30 {
+		t.Fatalf("reloaded baseline = %v, want %v", got, 8<<30)
+	}
+}
+
+func TestVacuum(t *testing.T) {
+	s, _ := openTest(t, time.Hour)
+	project, _, err := s.CreateProject("key", "diy-key", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	if err := s.RecordReport(project.ID, project.Keys[0].ID, doc("diy-key"), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Vacuum(context.Background()); err != nil {
+		t.Fatalf("Vacuum: %v", err)
+	}
+	if _, rows, err := s.DatabaseStats(); err != nil || rows != 1 {
+		t.Fatalf("rows after vacuum = %d, %v", rows, err)
 	}
 }

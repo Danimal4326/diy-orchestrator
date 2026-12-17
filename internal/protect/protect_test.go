@@ -21,7 +21,7 @@ func TestCameras(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := Client{Host: srv.URL, APIKey: "test-key", Insecure: true}
+	c := Client{Host: srv.URL, APIKey: "test-key", HTTP: srv.Client()}
 	cameras, err := c.Cameras(context.Background())
 	if err != nil {
 		t.Fatalf("Cameras: %v", err)
@@ -46,12 +46,23 @@ func TestCamerasRefuseRedirect(t *testing.T) {
 	}))
 	defer first.Close()
 
-	c := Client{Host: first.URL, APIKey: "test-key", Insecure: true}
+	c := Client{Host: first.URL, APIKey: "test-key", HTTP: first.Client()}
 	if _, err := c.Cameras(context.Background()); err == nil {
 		t.Fatal("redirect was followed")
 	}
 	if targetHits != 0 {
 		t.Fatalf("redirect target received %d requests", targetHits)
+	}
+}
+
+func TestCamerasRefuseLoopbackWithDefaultTransport(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	c := Client{Host: srv.URL, APIKey: "test-key", Insecure: true}
+	if _, err := c.Cameras(context.Background()); err == nil {
+		t.Fatal("default transport accepted a loopback console address")
 	}
 }
 

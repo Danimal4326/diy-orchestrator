@@ -1,0 +1,107 @@
+{{define "model_editor"}}{{if .}}
+<section class="panel model-editor">
+  <div class="panel-head">
+    <h2>Models</h2>
+    {{if .Waiting}}<span class="pill warn">waiting for {{.PendingAction}}</span>{{end}}
+  </div>
+  <p class="hint">{{.Note}}</p>
+  {{if .Blocked}}<div class="alert warn">{{.Blocked}}</div>{{end}}
+  {{if .LastError}}<div class="alert bad">{{.LastError}}</div>{{end}}
+  {{if not .HasSnapshot}}
+    {{if .Waiting}}
+    <p class="hint">Waiting for the agent to return its model settings. This page refreshes every 2 seconds.</p>
+    {{else}}
+    <p class="hint">{{if eq .Kind "diy-inference"}}No model settings loaded yet. Load them to choose the host's shared models.{{else}}No model settings loaded yet. Load them to choose shared inference hosts or local models.{{end}}</p>
+    {{if .CanLoad}}
+    <form method="post" action="/deployments/{{.ProjectID}}/models" class="inline-form">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="op" value="refresh">
+      <input type="hidden" name="return" value="{{.Return}}">
+      <button class="btn small" type="submit">Load model settings</button>
+    </form>
+    {{end}}
+    {{end}}
+  {{else}}
+  <form method="post" action="/deployments/{{.ProjectID}}/models" class="settings-form model-settings-form">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="op" value="apply">
+    <input type="hidden" name="return" value="{{.Return}}">
+    {{range .Features}}{{template "model_feature" .}}{{end}}
+    {{if .LocalModels}}
+    <div class="model-local-models">
+      <h3>{{.LocalTitle}}</h3>
+      <p class="hint">{{.LocalNote}}</p>
+      <div class="settings-form-grid">{{range .LocalModels}}{{template "model_field" .}}{{end}}</div>
+    </div>
+    {{end}}
+    {{if .CanApply}}
+    <div class="settings-savebar">
+      <span class="hint">Apply saves the changed model settings and restarts this deployment.</span>
+      <button class="btn warn" type="submit">Apply and restart</button>
+    </div>
+    {{else}}
+    <p class="hint">{{.ReadOnlyReason}}</p>
+    {{end}}
+  </form>
+  {{end}}
+</section>
+{{end}}{{end}}
+
+{{define "model_feature"}}
+<div class="model-feature" data-model-feature data-model-readonly="{{if .ReadOnly}}true{{else}}false{{end}}">
+  <h3>{{.Name}}</h3>
+  <p class="hint">{{.Help}}</p>
+  <div class="settings-form-grid">
+    <div class="field">
+      <label for="model-source-{{.ID}}">Source</label>
+      <select id="model-source-{{.ID}}" name="source_{{.ID}}" data-model-source{{if .ReadOnly}} disabled{{end}}>
+        <option value="shared"{{if eq .Source "shared"}} selected{{end}}>Shared inference</option>
+        <option value="local"{{if eq .Source "local"}} selected{{end}}>Local</option>
+      </select>
+    </div>
+  </div>
+  <div data-model-shared>
+    <div class="settings-form-grid">
+      <div class="field">
+        <label for="model-host-{{.ID}}">Inference host</label>
+        <select id="model-host-{{.ID}}" name="host_{{.ID}}"{{if .ReadOnly}} disabled{{end}}>
+          {{if not .HostRegistered}}<option value="" selected>Choose a registered diy-inference host</option>{{end}}
+          {{range .Hosts}}<option value="{{.Address}}"{{if .Selected}} selected{{end}}{{if .Disabled}} disabled{{end}}>{{.Name}}{{if .Detail}} · {{.Detail}}{{end}}{{if .Address}} · {{.Address}}{{end}}</option>{{end}}
+        </select>
+        <p class="hint">Only registered diy-inference deployments are listed. The host's loaded model is managed on that deployment.{{if and .Host (not .HostRegistered)}} Current host {{.Host}} is not registered; leaving the selector unchanged keeps it.{{end}}</p>
+      </div>
+      <div class="field">
+        <label for="model-fallback-{{.ID}}">If the host is unavailable</label>
+        <select id="model-fallback-{{.ID}}" name="fallback_{{.ID}}" data-model-fallback{{if .ReadOnly}} disabled{{end}}>
+          <option value="wait"{{if eq .Fallback "wait"}} selected{{end}}>Wait for shared inference</option>
+          <option value="local"{{if eq .Fallback "local"}} selected{{end}}>Use local fallback</option>
+        </select>
+      </div>
+      {{if .TokenKey}}
+      <div class="field">
+        <label for="model-token-{{.ID}}">Inference token</label>
+        <input id="model-token-{{.ID}}" type="password" name="token_{{.ID}}" autocomplete="new-password" placeholder="{{if .TokenSet}}Leave blank to keep saved token{{else}}Optional token{{end}}"{{if .ReadOnly}} disabled{{end}}>
+      </div>
+      {{end}}
+    </div>
+  </div>
+  <div data-model-local>
+    {{if .LocalFixed}}<p class="hint"><b>Local model:</b> {{.LocalFixed}}. This path is fixed by the port package and is not configurable here.</p>{{end}}
+    {{if .LocalFields}}<div class="settings-form-grid">{{range .LocalFields}}{{template "model_field" .}}{{end}}</div>{{end}}
+  </div>
+</div>
+{{end}}
+
+{{define "model_field"}}
+<div class="field">
+  <label for="model-{{.Key}}">{{.Label}}</label>
+  {{if eq .Kind "select"}}
+  <select id="model-{{.Key}}" name="model_{{.Key}}"{{if .Disabled}} disabled{{end}}>
+    {{range .Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
+  </select>
+  {{else}}
+  <input id="model-{{.Key}}" type="text" name="model_{{.Key}}" value="{{.Value}}" autocomplete="off" spellcheck="false"{{if .Disabled}} disabled{{end}}>
+  {{end}}
+  {{if .Help}}<p class="hint">{{.Help}}</p>{{end}}
+</div>
+{{end}}

@@ -52,6 +52,9 @@ func commandWait(raw string) (time.Duration, error) {
 func (s *Server) handleCommandNext(w http.ResponseWriter, r *http.Request) {
 	token, ok := bearerToken(r)
 	if !ok {
+		s.auditAuthFailure(r, "command_unauthorized", map[string]any{
+			"remote": remoteHost(r), "key_id": "",
+		})
 		writeUnauthorized(w)
 		return
 	}
@@ -80,12 +83,65 @@ func (s *Server) handleCommandNext(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_wait", err.Error())
 		return
 	}
-	cmd, ok := s.cfg.Control.WaitNext(r.Context(), project.ID, wait)
-	if !ok {
-		w.WriteHeader(http.StatusNoContent)
+	if wait <= 0 {
+		cmd, ok := s.cfg.Control.Next(project.ID)
+		if !ok {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"command": cmd})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"command": cmd})
+	deadline := time.Now().Add(wait)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		ready, err := s.cfg.Control.WaitReady(r.Context(), project.ID, remaining)
+		if err != nil {
+			if errors.Is(err, control.ErrTooManyWaiters) {
+				w.Header().Set("Retry-After", "1")
+				writeJSONError(w, http.StatusTooManyRequests, "too_many_waiters",
+					"too many open command waits for this project")
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, "wait_failed", err.Error())
+			return
+		}
+		if !ready {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		// Re-check the key and project before claiming so a revocation or
+		// integration change during the wait cannot receive a command.
+		now := s.now()
+		freshProject, _, authErr := s.cfg.Store.Authenticate(token, now, apikey.ScopeControl)
+		if authErr != nil {
+			id, _, _ := apikey.Parse(token)
+			s.auditAuthFailure(r, "command_unauthorized", map[string]any{
+				"remote": remoteHost(r), "key_id": id,
+			})
+			writeUnauthorized(w)
+			return
+		}
+		freshKind := projectKind(freshProject)
+		if freshKind == "" {
+			writeJSONError(w, http.StatusConflict, "no_kind", "the project has not reported a kind yet")
+			return
+		}
+		if problem := s.integrationProblem(freshKind); problem != nil {
+			problem.write(w)
+			return
+		}
+		cmd, ok := s.cfg.Control.Next(freshProject.ID)
+		if !ok {
+			continue
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"command": cmd})
+		return
+	}
 }
 
 type commandResultRequest struct {
@@ -97,12 +153,19 @@ type commandResultRequest struct {
 func (s *Server) handleCommandResult(w http.ResponseWriter, r *http.Request) {
 	token, ok := bearerToken(r)
 	if !ok {
+		s.auditAuthFailure(r, "command_unauthorized", map[string]any{
+			"remote": remoteHost(r), "key_id": "",
+		})
 		writeUnauthorized(w)
 		return
 	}
 	now := s.now()
 	project, key, err := s.cfg.Store.Authenticate(token, now, apikey.ScopeControl)
 	if err != nil {
+		id, _, _ := apikey.Parse(token)
+		s.auditAuthFailure(r, "command_unauthorized", map[string]any{
+			"remote": remoteHost(r), "key_id": id,
+		})
 		writeUnauthorized(w)
 		return
 	}
@@ -234,6 +297,7 @@ type deploymentPage struct {
 	ShowProtectHint  bool
 	AddInstance      bool
 	SettingsParity   bool
+	Models           *modelEditorView
 	ManageTitle      string
 	Groups           []actionGroup
 	Usage            []usageView
@@ -675,7 +739,8 @@ func (s *Server) deploymentPageData(w http.ResponseWriter, r *http.Request, proj
 
 	addSite := false
 	addInstance := false
-	settingsParity := allowed["settings.get"] && allowed["settings.set"]
+	// settings.get alone still gives a useful read-only device settings page.
+	settingsParity := allowed["settings.get"]
 	groupOrder := make([]string, 0)
 	grouped := make(map[string][]actionView)
 	for _, a := range s.integrations.Actions(kind) {
@@ -765,9 +830,15 @@ func (s *Server) deploymentPageData(w http.ResponseWriter, r *http.Request, proj
 		CanDecommission:  accessRank(level) >= accessRank(store.AccessDecommission),
 		CanDeploy:        canEdit && canDeploy,
 		CanManageAccess:  principal.Admin,
-		AccessRows:       accessRows,
-		AccessGroups:     accessGroups,
-		AccessUsers:      accessUsers,
+		Models: func() *modelEditorView {
+			if len(modelSettingKeys[kind]) == 0 {
+				return nil
+			}
+			return s.modelsEditor(r, project, kind, canEdit, "deployment", base.CSRF)
+		}(),
+		AccessRows:   accessRows,
+		AccessGroups: accessGroups,
+		AccessUsers:  accessUsers,
 	}
 }
 

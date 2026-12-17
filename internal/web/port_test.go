@@ -76,7 +76,7 @@ func TestProtectHostPinAndValidation(t *testing.T) {
 	if gotHost != "192.0.2.20" {
 		t.Fatalf("fetch host = %q, want pinned host", gotHost)
 	}
-	for _, bad := range []string{"", "https://console", "169.254.169.254", "0.0.0.0", "[fe80::1]:443", "[::1]:443", "localhost"} { // leak-allow: test addresses
+	for _, bad := range []string{"", "https://console", "169.254.169.254", "0.0.0.0", "[fe80::1]:443", "[::1]:443", "localhost", "localhost.", "LOCALHOST.", "localhost.:7442", "ip6-localhost.", "foo.localhost."} { // leak-allow: test addresses
 		if err := validateProtectHost(bad); err == nil {
 			t.Errorf("validateProtectHost(%q) accepted", bad)
 		}
